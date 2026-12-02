@@ -34,7 +34,8 @@ INCOMING = ZIPS / ".incoming"                       # our view
 BROWSER_INCOMING = "/storage/zips/.incoming"        # the browser container's view of the same folder
 MAX_GOOGLE_COUNT = int(os.environ.get("MAX_GOOGLE_COUNT", "3"))   # Google allows 5; keep 2 in reserve
 STALL_SECS = int(os.environ.get("STALL_SECS", "600"))
-NOVNC_URL = os.environ.get("NOVNC_URL", "")
+NOVNC_URL = os.environ.get("NOVNC_URL", "")            # Tailscale address (works anywhere)
+NOVNC_URL_LAN = os.environ.get("NOVNC_URL_LAN", "")    # home network address
 AUTH_RE = re.compile(r"accounts\.google\.com|/signin/|/challenge/|ServiceLogin")
 COUNT_RE = re.compile(r"(takeout-\S+?\.zip) \(Number of times already downloaded: (\d+)\)")
 REMIND_AT = [15 * 60, 60 * 60, 4 * 60 * 60, 12 * 60 * 60]
@@ -84,8 +85,10 @@ class Downloader:
 
     async def wait_for_signin(self, reason: str) -> None:
         self.db.set("state", "auth_required")
-        notify("Google sign-in needed", f"Takeout download paused ({reason}). Open the NAS browser and sign in.",
-               priority="high", click=NOVNC_URL)
+        links = " | ".join(u for u in (NOVNC_URL, NOVNC_URL_LAN) if u)
+        notify("Google sign-in needed",
+               f"Takeout download paused ({reason}). Tap to open the NAS browser and sign in to Google. "
+               f"Links: {links}", priority="high", click=NOVNC_URL)
         t0 = time.time()
         reminders = list(REMIND_AT)
         while True:
@@ -98,7 +101,8 @@ class Downloader:
             if reminders and time.time() - t0 > reminders[0]:
                 reminders.pop(0)
                 notify("Still waiting for Google sign-in",
-                       f"Paused for {int((time.time() - t0) / 60)} min.", priority="high", click=NOVNC_URL)
+                       f"Paused for {int((time.time() - t0) / 60)} min. Links: {links}",
+                       priority="high", click=NOVNC_URL)
 
     # ---- one part -----------------------------------------------------------------
     async def download_part(self, idx: int, n_parts: int, sess: str) -> str:
