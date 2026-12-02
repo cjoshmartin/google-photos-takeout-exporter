@@ -1,0 +1,28 @@
+# Google Takeout -> Synology importer. Compose file format 3.7 (docker-compose 1.28.5 on DSM 7.1.1).
+# Deployed to /volume1/takeout-work/deploy on the NAS. Secrets live in /volume1/takeout-work/secrets (root-only).
+version: "3.7"
+
+services:
+  browser:
+    image: jlesage/chromium:latest   # TODO pin by digest once Phase 0 passes
+    container_name: takeout-browser
+    restart: unless-stopped
+    shm_size: "1gb"
+    mem_limit: 2g
+    env_file: /volume1/takeout-work/secrets/browser.env   # WEB_AUTHENTICATION_USERNAME / _PASSWORD
+    environment:
+      - USER_ID=1026            # nasuser
+      - GROUP_ID=100            # users
+      - TZ=America/Chicago
+      - KEEP_APP_RUNNING=1
+      - CHROMIUM_REMOTE_DEBUGGING=1
+      - WEB_AUTHENTICATION=1
+      - SECURE_CONNECTION=1     # self-signed HTTPS for the noVNC page
+      - DISPLAY_WIDTH=1440
+      - DISPLAY_HEIGHT=900
+    ports:
+      - "5800:5800"             # noVNC web page (LAN + Tailscale; NOT forwarded on the router)
+      - "127.0.0.1:9222:9222"   # Chrome DevTools: NAS-local only, never on the LAN
+    volumes:
+      - /volume1/takeout-work/browser-profile:/config:rw
+      - /volume1/takeout-work/zips:/storage/zips:rw
