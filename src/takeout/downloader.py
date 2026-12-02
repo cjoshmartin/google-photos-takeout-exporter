@@ -46,6 +46,19 @@ class Downloader:
         self.db = db
         self.cdp = CDP(CDP_ENDPOINT)
         self.dl = {"guid": None, "state": None, "received": 0, "total": 0, "last": 0.0, "file": None}
+        self.verifying: dict[int, asyncio.Task] = {}
+        self.capped: set[int] = set()
+
+    def _start_verify(self, idx: int) -> None:
+        async def run():
+            try:
+                await self.verify_part(idx)
+            except Exception as e:   # never let a verify crash kill the download loop
+                log.exception("verify crashed for part %d", idx + 1)
+                self.db.upsert_part(idx, status="failed", error=f"verify crashed: {e}")
+            finally:
+                self.verifying.pop(idx, None)
+        self.verifying[idx] = asyncio.create_task(run())
 
     # ---- CDP events -----------------------------------------------------------
     def _on_event(self, method: str, p: dict, _s) -> None:
@@ -63,6 +76,11 @@ class Downloader:
         self.cdp.on_event(self._on_event)
         await self.cdp.send("Browser.setDownloadBehavior", {
             "behavior": "allowAndName", "downloadPath": BROWSER_INCOMING, "eventsEnabled": True})
+        # Start from one clean tab so the noVNC view always shows what the program is doing.
+        keep, _ = await self.cdp.new_page("about:blank")
+        for p in await self.cdp.pages():
+            if p["targetId"] != keep:
+                await self.cdp.send("Target.closeTarget", {"targetId": p["targetId"]})
 
     # ---- export page ------------------------------------------------------------
     async def read_export(self) -> tuple[str, str, list[tuple[str, int]]] | None:
@@ -83,8 +101,15 @@ class Downloader:
             self.db.upsert_part(i, **fields)
         return tid, sess, parts
 
-    async def wait_for_signin(self, reason: str) -> None:
+    async def wait_for_signin(self, reason: str, sess: str) -> None:
+        """Wait until the tab showing Google's sign-in (session `sess`) leaves the sign-in pages,
+        or the download starts by itself after you sign in there. Other tabs are ignored."""
         self.db.set("state", "auth_required")
+        # Bring the sign-in tab to the front so it's what you see in the NAS browser page.
+        for p in await self.cdp.pages():
+            if AUTH_RE.search(p["url"]):
+                await self.cdp.send("Target.activateTarget", {"targetId": p["targetId"]})
+                break
         links = " | ".join(u for u in (NOVNC_URL, NOVNC_URL_LAN) if u)
         notify("Google sign-in needed",
                f"Takeout download paused ({reason}). Tap to open the NAS browser and sign in to Google. "
@@ -94,10 +119,21 @@ class Downloader:
         while True:
             await asyncio.sleep(15)
             if self.dl["state"] == "inProgress":      # you signed in and the download started by itself
-                return
-            pages = await self.cdp.pages()
-            if any("takeout.google.com" in p["url"] and not AUTH_RE.search(p["url"]) for p in pages):
-                return
+                break
+            try:
+                cur = await self.cdp.evaluate(sess, "location.href") or ""
+            except Exception:
+                cur = ""                               # tab closed or navigating; check again
+            if cur and not AUTH_RE.search(cur) and "takeout.google.com" in cur:
+                break
+            if reminders and time.time() - t0 > reminders[0]:
+                reminders.pop(0)
+                notify("Still waiting for Google sign-in",
+                       f"Paused for {int((time.time() - t0) / 60)} min. Links: {links}",
+                       priority="high", click=NOVNC_URL)
+        self.db.set("state", "running")
+        self.db.event("signed_in", waited_secs=round(time.time() - t0), reason=reason)
+        notify("Thanks, downloads resumed", f"Signed in after {int((time.time() - t0) / 60)} min.", priority="low")
             if reminders and time.time() - t0 > reminders[0]:
                 reminders.pop(0)
                 notify("Still waiting for Google sign-in",
@@ -124,7 +160,7 @@ class Downloader:
                 cur = await self.cdp.evaluate(sess, "location.href") or ""
                 if AUTH_RE.search(cur):
                     self.db.upsert_part(idx, status="auth_required")
-                    await self.wait_for_signin(f"part {idx + 1}")
+                    await self.wait_for_signin(f"part {idx + 1}", sess)
                     if self.dl["guid"] is None:
                         return "auth_retry"             # signed in but download didn't auto-start: retry
                     started = time.time()
@@ -212,36 +248,50 @@ class Downloader:
         await self.adopt_inflight()
         self.db.set("state", "running")
         while True:
-            # A part downloaded but not yet verified (e.g. after a restart) is verified first.
+            # Verification (CRC check, disk-bound ~7 min per part) runs in the background while the
+            # next part downloads. Parts downloaded but not verified (e.g. after a restart) are queued here.
             for p in self.db.parts():
-                if p["status"] in ("downloaded", "verifying") and p["path"] and Path(p["path"]).exists():
-                    await self.verify_part(p["idx"])
+                if (p["status"] in ("downloaded", "verifying") and p["idx"] not in self.verifying
+                        and p["path"] and Path(p["path"]).exists()):
+                    self._start_verify(p["idx"])
             res = await self.read_export()
             tid, sess, parts = res
             if not parts:
-                await self.wait_for_signin("export page")
+                await self.wait_for_signin("export page", sess)
                 await self.cdp.send("Target.closeTarget", {"targetId": tid})
                 continue
-            todo = [p for p in self.db.parts() if p["status"] not in ("verified", "extracted")]
+            rows = self.db.parts()
+            todo = [p for p in rows if p["status"] not in ("verified", "extracted", "downloaded", "verifying")
+                    and p["idx"] not in self.capped]
             if not todo:
-                self.db.set("state", "all_verified")
-                notify("All Takeout parts downloaded", f"{len(parts)} parts verified.", priority="default")
                 await self.cdp.send("Target.closeTarget", {"targetId": tid})
+                if self.verifying:
+                    await asyncio.gather(*self.verifying.values(), return_exceptions=True)
+                    continue                      # a failed verify puts its part back in the to-do list
+                if self.capped:
+                    self.db.set("state", "needs_attention")
+                    notify("Downloads finished except some parts",
+                           f"Parts {', '.join(str(i + 1) for i in sorted(self.capped))} hit the safety limit "
+                           "on Google's 5-download counter and need a manual decision.", priority="high")
+                    return
+                self.db.set("state", "all_verified")
+                notify("All Takeout parts downloaded", f"All {len(parts)} parts are on the NAS and verified.")
                 return
             nxt = todo[0]
             if (nxt["google_count"] or 0) >= MAX_GOOGLE_COUNT:
+                self.capped.add(nxt["idx"])
                 self.db.upsert_part(nxt["idx"], status="failed",
                                     error=f"Google download counter at {nxt['google_count']}/5; not auto-starting")
-                self.db.set("state", "needs_attention")
-                notify("Download needs your decision",
+                notify("Part skipped for safety",
                        f"Part {nxt['idx'] + 1} has used {nxt['google_count']} of Google's 5 downloads. "
-                       "Open the dashboard to allow another try.", priority="high")
-                return
+                       "Skipping it so the other parts continue; it needs a manual decision.", priority="high")
+                await self.cdp.send("Target.closeTarget", {"targetId": tid})
+                continue
             result = await self.download_part(nxt["idx"], len(parts), sess)
             await self.cdp.send("Target.closeTarget", {"targetId": tid})
             log.info("part %d result: %s", nxt["idx"] + 1, result)
             if result == "completed":
-                await self.verify_part(nxt["idx"])
+                self._start_verify(nxt["idx"])
             elif result in ("stalled", "canceled", "no_download_started", "link_not_found"):
                 self.db.upsert_part(nxt["idx"], status="failed", error=result)
                 self.db.event("download_failed", idx=nxt["idx"], result=result)
