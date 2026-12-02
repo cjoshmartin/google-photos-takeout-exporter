@@ -1,0 +1,256 @@
+"""Stage 2: download every Takeout part, strictly one at a time, through the signed-in NAS browser.
+
+Design (PLAN.md §7 Stage 2):
+- The browser is a normally launched Chromium you signed into via noVNC; we only navigate and
+  watch downloads over CDP. We never type credentials.
+- Google's own per-part "Number of times already downloaded" counter (on the export page) is the
+  source of truth for the 5-download limit. We never start a part whose counter is >= MAX_GOOGLE_COUNT.
+- A part is only 'verified' after size + zip magic + full CRC check; then it's moved to zips/<name>.
+- If Google wants a sign-in, we notify and wait. If you finish signing in inside the same tab and the
+  download starts by itself, we pick it up.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+
+from .cdp import CDP
+from .db import DB
+from .notify import notify
+from .verify import VerifyError, verify_zip
+
+log = logging.getLogger("downloader")
+
+ARCHIVE_URL = os.environ["ARCHIVE_URL"]
+CDP_ENDPOINT = os.environ.get("CDP_ENDPOINT", "http://browser:9222")
+WORK = Path(os.environ.get("WORK", "/work"))
+ZIPS = WORK / "zips"
+INCOMING = ZIPS / ".incoming"                       # our view
+BROWSER_INCOMING = "/storage/zips/.incoming"        # the browser container's view of the same folder
+MAX_GOOGLE_COUNT = int(os.environ.get("MAX_GOOGLE_COUNT", "3"))   # Google allows 5; keep 2 in reserve
+STALL_SECS = int(os.environ.get("STALL_SECS", "600"))
+NOVNC_URL = os.environ.get("NOVNC_URL", "")
+AUTH_RE = re.compile(r"accounts\.google\.com|/signin/|/challenge/|ServiceLogin")
+COUNT_RE = re.compile(r"(takeout-\S+?\.zip) \(Number of times already downloaded: (\d+)\)")
+REMIND_AT = [15 * 60, 60 * 60, 4 * 60 * 60, 12 * 60 * 60]
+
+
+class Downloader:
+    def __init__(self, db: DB):
+        self.db = db
+        self.cdp = CDP(CDP_ENDPOINT)
+        self.dl = {"guid": None, "state": None, "received": 0, "total": 0, "last": 0.0, "file": None}
+
+    # ---- CDP events -----------------------------------------------------------
+    def _on_event(self, method: str, p: dict, _s) -> None:
+        if method == "Browser.downloadWillBegin":
+            self.dl.update(guid=p["guid"], state="inProgress", file=p.get("suggestedFilename"),
+                           received=0, total=0, last=time.time())
+            log.info("download began: %s", p.get("suggestedFilename"))
+        elif method == "Browser.downloadProgress" and p.get("guid") == self.dl["guid"]:
+            self.dl.update(received=p.get("receivedBytes", 0), total=p.get("totalBytes", 0),
+                           state=p.get("state"), last=time.time())
+
+    async def start(self) -> None:
+        INCOMING.mkdir(parents=True, exist_ok=True)
+        await self.cdp.connect()
+        self.cdp.on_event(self._on_event)
+        await self.cdp.send("Browser.setDownloadBehavior", {
+            "behavior": "allowAndName", "downloadPath": BROWSER_INCOMING, "eventsEnabled": True})
+
+    # ---- export page ------------------------------------------------------------
+    async def read_export(self) -> tuple[str, str, list[tuple[str, int]]] | None:
+        """Open the export page; return (target, session, [(name, google_count)...]) or None if sign-in needed."""
+        tid, sess = await self.cdp.new_page(ARCHIVE_URL)
+        await asyncio.sleep(10)
+        url = await self.cdp.evaluate(sess, "location.href") or ""
+        if AUTH_RE.search(url):
+            return tid, sess, []
+        txt = re.sub(r"\s+", " ", await self.cdp.evaluate(sess, "document.body.innerText") or "")
+        parts = [(n, int(c)) for n, c in COUNT_RE.findall(txt)]
+        self.db.set("export_page_text_tail", txt[txt.find("Total size"):][:300])
+        for i, (name, cnt) in enumerate(parts):
+            row = self.db.part(i)
+            fields = {"name": name, "google_count": cnt}
+            if row is None:
+                fields["status"] = "pending"
+            self.db.upsert_part(i, **fields)
+        return tid, sess, parts
+
+    async def wait_for_signin(self, reason: str) -> None:
+        self.db.set("state", "auth_required")
+        notify("Google sign-in needed", f"Takeout download paused ({reason}). Open the NAS browser and sign in.",
+               priority="high", click=NOVNC_URL)
+        t0 = time.time()
+        reminders = list(REMIND_AT)
+        while True:
+            await asyncio.sleep(15)
+            if self.dl["state"] == "inProgress":      # you signed in and the download started by itself
+                return
+            pages = await self.cdp.pages()
+            if any("takeout.google.com" in p["url"] and not AUTH_RE.search(p["url"]) for p in pages):
+                return
+            if reminders and time.time() - t0 > reminders[0]:
+                reminders.pop(0)
+                notify("Still waiting for Google sign-in",
+                       f"Paused for {int((time.time() - t0) / 60)} min.", priority="high", click=NOVNC_URL)
+
+    # ---- one part -----------------------------------------------------------------
+    async def download_part(self, idx: int, n_parts: int, sess: str) -> str:
+        href = await self.cdp.evaluate(sess, f"""(() => {{ const a = Array.from(document.querySelectorAll('a[href]'))
+            .find(a => /takeout\\/download/.test(a.href) && (a.getAttribute('aria-label')||'') === 'Download part {idx + 1} of {n_parts}');
+            return a ? a.href : null; }})()""")
+        if not href:
+            return "link_not_found"
+        self.dl.update(guid=None, state=None, received=0, total=0, last=time.time())
+        row = self.db.part(idx)
+        self.db.upsert_part(idx, status="downloading", our_starts=(row["our_starts"] or 0) + 1, error=None)
+        self.db.event("download_start", idx=idx, name=row["name"])
+        started = time.time()
+        await self.cdp.navigate(sess, href)
+        last_log = 0.0
+        while True:
+            await asyncio.sleep(5)
+            if self.dl["guid"] is None and time.time() - started > 30:
+                cur = await self.cdp.evaluate(sess, "location.href") or ""
+                if AUTH_RE.search(cur):
+                    self.db.upsert_part(idx, status="auth_required")
+                    await self.wait_for_signin(f"part {idx + 1}")
+                    if self.dl["guid"] is None:
+                        return "auth_retry"             # signed in but download didn't auto-start: retry
+                    started = time.time()
+                    continue
+                return "no_download_started"
+            st = self.dl["state"]
+            if st == "completed":
+                break
+            if st == "canceled":
+                return "canceled"
+            if self.dl["guid"] and time.time() - self.dl["last"] > STALL_SECS:
+                try:
+                    await self.cdp.send("Browser.cancelDownload", {"guid": self.dl["guid"]})
+                except Exception as e:
+                    log.warning("cancel failed: %s", e)
+                for f in INCOMING.glob(self.dl["guid"] + "*"):
+                    f.unlink(missing_ok=True)
+                return "stalled"
+            if time.time() - last_log > 60 and self.dl["guid"]:
+                el = max(time.time() - started, 1)
+                self.db.upsert_part(idx, received_bytes=self.dl["received"], total_bytes=self.dl["total"])
+                self.db.set("speed_mb_s", round(self.dl["received"] / el / 1e6, 1))
+                last_log = time.time()
+        el = max(time.time() - started, 1)
+        self.db.upsert_part(idx, status="downloaded", received_bytes=self.dl["received"],
+                            total_bytes=self.dl["total"], path=str(INCOMING / self.dl["guid"]))
+        self.db.event("download_done", idx=idx, secs=round(el), mb_s=round(self.dl["received"] / el / 1e6, 1))
+        return "completed"
+
+    async def verify_part(self, idx: int) -> bool:
+        row = self.db.part(idx)
+        src = Path(row["path"])
+        self.db.upsert_part(idx, status="verifying")
+        try:
+            info = await asyncio.get_running_loop().run_in_executor(
+                None, verify_zip, str(src), row["total_bytes"] or None)
+        except (VerifyError, OSError) as e:
+            self.db.upsert_part(idx, status="failed", error=f"verify: {e}")
+            self.db.event("verify_failed", idx=idx, error=str(e))
+            src.unlink(missing_ok=True)
+            notify("Part failed verification", f"Part {idx + 1} ({row['name']}): {e}. Will re-download.", "high")
+            return False
+        dst = ZIPS / row["name"]
+        shutil.move(str(src), str(dst))   # same filesystem: rename
+        self.db.upsert_part(idx, status="verified", path=str(dst), error=None)
+        self.db.event("verified", idx=idx, **info)
+        done = sum(1 for p in self.db.parts() if p["status"] in ("verified", "extracted"))
+        notify("Takeout part verified", f"Part {idx + 1} of {len(self.db.parts())} ({row['name']}) is on the NAS. "
+               f"{done} done.", priority="low", dsm=False)
+        return True
+
+    async def adopt_inflight(self) -> None:
+        """After a restart of this program (the browser keeps downloading on its own), find the
+        download that was in progress instead of starting a new attempt."""
+        for p in self.db.parts():
+            if p["status"] != "downloading":
+                continue
+            partials = sorted(INCOMING.glob("*.crdownload"), key=lambda f: f.stat().st_mtime)
+            if partials:
+                f = partials[-1]
+                s0 = f.stat().st_size
+                await asyncio.sleep(60)
+                if f.exists() and f.stat().st_size > s0:
+                    log.info("adopting in-flight download %s for part %d", f.name, p["idx"] + 1)
+                    guid = f.name[: -len(".crdownload")]
+                    while (INCOMING / f.name).exists():
+                        await asyncio.sleep(15)
+                    final = INCOMING / guid
+                    if final.exists():
+                        self.db.upsert_part(p["idx"], status="downloaded", path=str(final),
+                                            total_bytes=p["total_bytes"] or final.stat().st_size)
+                        continue
+                for g in INCOMING.glob("*.crdownload"):
+                    g.unlink(missing_ok=True)
+            done = [f for f in INCOMING.iterdir() if not f.name.endswith(".crdownload")]
+            if done and p["total_bytes"] and any(f.stat().st_size == p["total_bytes"] for f in done):
+                f = next(f for f in done if f.stat().st_size == p["total_bytes"])
+                self.db.upsert_part(p["idx"], status="downloaded", path=str(f))
+            else:
+                self.db.upsert_part(p["idx"], status="failed", error="interrupted by restart")
+
+    # ---- main loop ----------------------------------------------------------------
+    async def run(self) -> None:
+        await self.start()
+        await self.adopt_inflight()
+        self.db.set("state", "running")
+        while True:
+            # A part downloaded but not yet verified (e.g. after a restart) is verified first.
+            for p in self.db.parts():
+                if p["status"] in ("downloaded", "verifying") and p["path"] and Path(p["path"]).exists():
+                    await self.verify_part(p["idx"])
+            res = await self.read_export()
+            tid, sess, parts = res
+            if not parts:
+                await self.wait_for_signin("export page")
+                await self.cdp.send("Target.closeTarget", {"targetId": tid})
+                continue
+            todo = [p for p in self.db.parts() if p["status"] not in ("verified", "extracted")]
+            if not todo:
+                self.db.set("state", "all_verified")
+                notify("All Takeout parts downloaded", f"{len(parts)} parts verified.", priority="default")
+                await self.cdp.send("Target.closeTarget", {"targetId": tid})
+                return
+            nxt = todo[0]
+            if (nxt["google_count"] or 0) >= MAX_GOOGLE_COUNT:
+                self.db.upsert_part(nxt["idx"], status="failed",
+                                    error=f"Google download counter at {nxt['google_count']}/5; not auto-starting")
+                self.db.set("state", "needs_attention")
+                notify("Download needs your decision",
+                       f"Part {nxt['idx'] + 1} has used {nxt['google_count']} of Google's 5 downloads. "
+                       "Open the dashboard to allow another try.", priority="high")
+                return
+            result = await self.download_part(nxt["idx"], len(parts), sess)
+            await self.cdp.send("Target.closeTarget", {"targetId": tid})
+            log.info("part %d result: %s", nxt["idx"] + 1, result)
+            if result == "completed":
+                await self.verify_part(nxt["idx"])
+            elif result in ("stalled", "canceled", "no_download_started", "link_not_found"):
+                self.db.upsert_part(nxt["idx"], status="failed", error=result)
+                self.db.event("download_failed", idx=nxt["idx"], result=result)
+                notify("Download problem", f"Part {nxt['idx'] + 1}: {result}. Retrying.", "default")
+                await asyncio.sleep(60)
+            # auth_retry: loop again immediately (fresh export page, new attempt)
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    db = DB(WORK / "state" / "takeout.db")
+    await Downloader(db).run()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

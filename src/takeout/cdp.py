@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import socket
 import urllib.request
 from typing import Any, Callable
 
@@ -30,10 +31,14 @@ class CDP:
 
     # ---- connection -------------------------------------------------------
     async def connect(self) -> None:
-        with urllib.request.urlopen(f"{self.endpoint}/json/version", timeout=10) as r:
+        # Chrome rejects DevTools requests whose Host header is a name other than localhost,
+        # so resolve a container name like 'browser' to its IP first.
+        scheme, rest = self.endpoint.split("//", 1)
+        name, _, port = rest.partition(":")
+        host = f"{socket.gethostbyname(name)}:{port or '9222'}"
+        with urllib.request.urlopen(f"{scheme}//{host}/json/version", timeout=10) as r:
             ws_url = json.load(r)["webSocketDebuggerUrl"]
-        # The browser runs in another container; rewrite host to the endpoint we reached.
-        host = self.endpoint.split("//", 1)[1]
+        # Rewrite the websocket host to the address we actually reached.
         ws_url = "ws://" + host + "/" + ws_url.split("/", 3)[3]
         self._ws = await websockets.connect(ws_url, max_size=64 * 1024 * 1024, ping_interval=20)
         self._reader = asyncio.create_task(self._read_loop())

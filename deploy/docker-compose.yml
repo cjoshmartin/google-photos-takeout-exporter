@@ -26,3 +26,43 @@ services:
     volumes:
       - /volume1/takeout-work/browser-profile:/config:rw
       - /volume1/takeout-work/zips:/storage/zips:rw
+      # Disable browser-level 'Sign in to Chromium' (cannot complete in open-source builds); website sign-in still works.
+      - /volume1/takeout-work/deploy/chromium-policy.json:/etc/chromium/policies/managed/takeout.json:ro
+
+  app:
+    image: takeout-app:latest
+    build:
+      context: /volume1/takeout-work/app
+      dockerfile: docker/Dockerfile
+    container_name: takeout-app
+    restart: unless-stopped
+    mem_limit: 2g
+    depends_on: [browser, ntfy]
+    env_file: /volume1/takeout-work/secrets/app.env     # ARCHIVE_URL, NTFY_TOKEN, NOVNC_URL
+    environment:
+      - TZ=America/Chicago
+      - WORK=/work
+      - CDP_ENDPOINT=http://browser:9222
+      - NTFY_URL=http://ntfy:80/takeout
+      - AGENT_QUEUE=/work/agent/queue
+      - MAX_GOOGLE_COUNT=3
+    volumes:
+      - /volume1/takeout-work:/work:rw
+
+  ntfy:
+    image: binwiederhier/ntfy:v2.11.0
+    container_name: takeout-ntfy
+    restart: unless-stopped
+    command: serve
+    mem_limit: 128m
+    environment:
+      - TZ=America/Chicago
+      - NTFY_BASE_URL=http://100.64.0.10:8090      # NAS Tailscale address
+      - NTFY_CACHE_FILE=/var/lib/ntfy/cache.db
+      - NTFY_AUTH_FILE=/var/lib/ntfy/auth.db
+      - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      - NTFY_BEHIND_PROXY=false
+    ports:
+      - "8090:80"          # LAN + Tailscale; NOT forwarded on the router
+    volumes:
+      - /volume1/takeout-work/ntfy:/var/lib/ntfy:rw
