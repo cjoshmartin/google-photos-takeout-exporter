@@ -134,11 +134,6 @@ class Downloader:
         self.db.set("state", "running")
         self.db.event("signed_in", waited_secs=round(time.time() - t0), reason=reason)
         notify("Thanks, downloads resumed", f"Signed in after {int((time.time() - t0) / 60)} min.", priority="low")
-            if reminders and time.time() - t0 > reminders[0]:
-                reminders.pop(0)
-                notify("Still waiting for Google sign-in",
-                       f"Paused for {int((time.time() - t0) / 60)} min. Links: {links}",
-                       priority="high", click=NOVNC_URL)
 
     # ---- one part -----------------------------------------------------------------
     async def download_part(self, idx: int, n_parts: int, sess: str) -> str:
