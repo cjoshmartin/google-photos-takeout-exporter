@@ -169,7 +169,7 @@ class Downloader:
         self.db.event("verified", idx=idx, **info)
         done = sum(1 for p in self.db.parts() if p["status"] in ("verified", "extracted"))
         notify("Takeout part verified", f"Part {idx + 1} of {len(self.db.parts())} ({row['name']}) is on the NAS. "
-               f"{done} done.", priority="low", dsm=False)
+               f"{done} done.", priority="low")
         return True
 
     async def adopt_inflight(self) -> None:

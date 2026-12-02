@@ -44,7 +44,7 @@ Status: **plan, not yet built**. Written 2026-12-03 from your answers, three res
 | Duplicate action | Move to quarantine + review page; you approve deletion |
 | Keeper order | **Resolution > existing NAS copy > more metadata > original format** |
 | Safety | **No backup exists** (confirmed). **Btrfs snapshots** before every step that changes files (Snapshot Replication app) |
-| Notifications | Self-hosted **ntfy** on the NAS (phone reaches it via Tailscale) + DSM desktop notifications |
+| Notifications | Self-hosted **ntfy** on the NAS (phone reaches it via Tailscale). Verified working on your phone. DSM desktop notifications dropped: DSM 7.1's `synodsmnotify` accepts only built-in message keys |
 | Background load | Pause **Synology Drive Server** and **Cloud Sync** during dedupe |
 | Old Oct-2025 Takeout zips | **Delete now.** The tool permission I'm running under blocked me from deleting it, so you need to run this step (§13, pre-flight) |
 | Plan location | This file (local git repo) |
