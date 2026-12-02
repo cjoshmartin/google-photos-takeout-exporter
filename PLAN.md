@@ -582,3 +582,30 @@ Each test has a pass/fail result, and each result changes a specific part of the
 - Which folder names Synology Photos 1.3.4 ignores.
 - The re-index API.
 - How Live Photo pairs display.
+
+---
+
+## 17. Phase 0 results so far (2026-12-02, NAS time)
+
+| # | Result |
+|---|---|
+| 0.1 download via CDP | ✅ **Part 1, 42.5 GB, in 20.5 min (34.6 MB/s)** through the signed-in NAS browser. `Browser.setDownloadBehavior` + `downloadProgress` events work on Chrome 158 |
+| Google's counter | ✅ The export page shows **"Number of times already downloaded: N" per zip**. After part 1 it read **1**. Sign-in redirects (5 blocked starts on part 2) left part 2 at **0**, so only real downloads count. The downloader now treats this counter as the source of truth |
+| 0.3 sign-in frequency | Google asked for a sign-in when part 2 started, **~35 min after the first sign-in**. Expect roughly **one sign-in per part** at 50 GB parts |
+| Verification | ✅ Full CRC of part 1 (17,575 files) passed. It's disk-bound at ~107 MB/s (~7 min/part) and now runs **in the background while the next part downloads** |
+| Browser-level sign-in | ❌ "Sign in to Chromium" (sync) hangs on a blank page in open-source Chromium. Disabled by policy (`BrowserSignin=0`); website sign-in works |
+| ntfy | ✅ Received on your phone |
+| Host agent | ✅ Root-only at `/volume1/@takeout-agent`, DSM boot-up task registered, allow-list tested (`rm -rf /` refused) |
+| Snapshots | ✅ Create/delete via `SYNO.Core.Share.Snapshot` tested on `takeout-work` |
+| DSM desktop notifications | ❌ `synodsmnotify` on DSM 7.1 accepts only built-in i18n keys; dropped (ntfy covers it) |
+
+**What part 1 contains (file listing only, nothing extracted):**
+- 17,575 files.
+- Media: jpg 3,045, heic 2,886, mp4 2,743, png 487, mov 401, jpeg 231, **Pixel `.MP` 194**, nef 114, arw 112, gif 11, **`.FULLSIZERENDER` 9** (Apple edit renders), webp 2. Plus 7,339 `.json`.
+- Sidecars:
+  - all new-style `*.supplemental-metadata.json`
+  - **1,145 carry `(n)` counters** after the suffix (`…supplemental-metadata(3).json`)
+  - names ≥ 46 characters were **not** truncated in this export
+- Only **3 `-edited`** files.
+- Folders: **14,730 files are in `Photos from YYYY`**, the rest in a shared/partner album.
+- 1,803 base names appear more than once, e.g. Live Photo HEIC+MOV pairs and Pixel `.MP`/`.MP.jpg` pairs.
