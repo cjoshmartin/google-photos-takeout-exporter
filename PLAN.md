@@ -28,6 +28,7 @@ Status: **plan, not yet built**. Written 2026-12-03 from your answers, three res
 | Download method | Browser on the NAS (Chromium + noVNC web page). Google Drive delivery ruled out because Drive free space < library size |
 | Google sign-in | Password + Google phone prompt. **2FA is temporarily OFF; re-enable it when downloads finish (§14)** |
 | Re-sign-in prompts | Notify you; you sign in. The program **never types your password** (doing so breaks Google's browser policy and risks your account) |
+| Saved password in the NAS browser (2026-12-02) | **Yes.** Pasting into the remote browser doesn't work from your phone, so Chromium's password manager is on (policy `PasswordManagerEnabled=true`, leak check off). Chromium fills the password; you still tap Next and approve the prompt. The program never presses anything. Risk accepted: the container has no keyring, so Chromium's "basic" store protects the password only with a key built into Chromium. Anyone who can read `browser-profile` or log into noVNC can read it, and while 2FA is off it alone opens the account |
 | Remote sign-in page | LAN + Tailscale only, never exposed to the internet |
 | Destination | Personal Space vs Shared Space: **you choose in the UI after install** |
 | Folder layout | **You choose in the UI after install** (e.g. YYYY/MM, or match your existing layout) |
@@ -554,7 +555,9 @@ Each test has a pass/fail result, and each result changes a specific part of the
 - [ ] **Re-enable Google 2-Step Verification** (you turned it off for this)
 - [ ] Remove my sudo rule: `sudo cp /etc/sudoers.bak-takeout /etc/sudoers` (restores the original)
 - [ ] Remove my SSH key from `~/.ssh/authorized_keys` on the NAS (line ending `claude-takeout-project`), if you want
-- [ ] Delete `takeout-work/browser-profile` (Google session on the NAS) and sign the NAS browser out at myaccount.google.com → Security → Your devices
+- [ ] Delete `takeout-work/browser-profile` (Google session **and saved Google password** on the NAS) and sign the NAS browser out at myaccount.google.com → Security → Your devices
+- [ ] Delete every `takeout-work` snapshot taken while the password was saved (from 2026-12-02 on); they contain a copy of the browser profile
+- [ ] Optional: change your Google password, since a copy sat on the NAS in Chromium's weakly protected store
 - [ ] Delete Takeout zips and snapshots once you're happy (the dashboard asks)
 - [ ] Optional: stop/remove the stack (`docker-compose down`), or keep the dashboard for the report
 - [ ] Optional: tidy the ~14.5k loose files at the top of `/volume1/photo`. Out of scope for now; say if you want it added
@@ -568,6 +571,7 @@ Each test has a pass/fail result, and each result changes a specific part of the
 | Passwordless sudo line appended to `/etc/sudoers` (backup at `/etc/sudoers.bak-takeout`) | Kept for the build; remove per §14 |
 | NFS service enabled + read-only export of `photo` to this Mac | **Reverted** (NFS off, read size restored to 8192, export removed) |
 | Cloud Sync + Synology Drive Server stopped for benchmarks | **Restarted**, both running |
+| Chromium password manager turned on (policy edited in place and reloaded, no restart) | Kept for the downloads; the profile is deleted per §14 |
 | Docker images `python:3.12-slim-bookworm`, `takeout-bench`, `jlesage/chromium` pulled | Kept (≈1.5 GB); `jlesage/chromium` will be used |
 | `~/takeout-bench` (sample lists + bench scripts, ~1 MB) | Kept for Phase 0 |
 | Test files (30 GB write test, 3 GB test zip, Chromium test profile) | **Deleted** |

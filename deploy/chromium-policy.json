@@ -3,8 +3,9 @@
   "SyncDisabled": true,
   "PromotionsEnabled": false,
   "DefaultBrowserSettingEnabled": false,
-  "PasswordManagerEnabled": false,
+  "PasswordManagerEnabled": true,
   "PromptForDownloadLocation": false,
   "DownloadRestrictions": 0,
-  "RestoreOnStartup": 1
+  "RestoreOnStartup": 1,
+  "PasswordLeakDetectionEnabled": false
 }
