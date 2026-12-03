@@ -52,6 +52,7 @@ class Downloader:
         self.verifying: dict[int, asyncio.Task] = {}
         self.capped: set[int] = set()
         self.auto_attempts: list[float] = []
+        self.failures: dict[int, int] = {}           # consecutive download failures per part
 
     def _start_verify(self, idx: int) -> None:
         async def run():
@@ -195,11 +196,14 @@ class Downloader:
     # ---- one part -----------------------------------------------------------------
     async def download_part(self, idx: int, n_parts: int, sess: str) -> str:
         href = await self.cdp.evaluate(sess, f"""(() => {{ const a = Array.from(document.querySelectorAll('a[href]'))
-            .find(a => /takeout\\/download/.test(a.href) && (a.getAttribute('aria-label')||'') === 'Download part {idx + 1} of {n_parts}');
+            .find(a => /takeout\\/download/.test(a.href) && /^Download (again )?part {idx + 1} of {n_parts}$/.test(a.getAttribute('aria-label')||''));
             return a ? a.href : null; }})()""")
         if not href:
             return "link_not_found"
         self.dl.update(guid=None, state=None, received=0, total=0, last=time.time())
+        for f in INCOMING.glob("*.crdownload"):        # leftovers of an interrupted attempt (one download at a time)
+            log.info("removing partial download %s (%.1f GB)", f.name, f.stat().st_size / 1e9)
+            f.unlink(missing_ok=True)
         row = self.db.part(idx)
         self.db.upsert_part(idx, status="downloading", our_starts=(row["our_starts"] or 0) + 1, error=None)
         self.db.event("download_start", idx=idx, name=row["name"])
@@ -344,12 +348,19 @@ class Downloader:
             await self.cdp.send("Target.closeTarget", {"targetId": tid})
             log.info("part %d result: %s", nxt["idx"] + 1, result)
             if result == "completed":
+                self.failures.pop(nxt["idx"], None)
                 self._start_verify(nxt["idx"])
             elif result in ("stalled", "canceled", "no_download_started", "link_not_found"):
+                n = self.failures[nxt["idx"]] = self.failures.get(nxt["idx"], 0) + 1
                 self.db.upsert_part(nxt["idx"], status="failed", error=result)
-                self.db.event("download_failed", idx=nxt["idx"], result=result)
-                notify("Download problem", f"Part {nxt['idx'] + 1}: {result}. Retrying.", "default")
-                await asyncio.sleep(60)
+                self.db.event("download_failed", idx=nxt["idx"], result=result, attempt=n)
+                # Alert once, then again only if it keeps failing; back off so we don't hammer Google.
+                if n == 1:
+                    notify("Download problem", f"Part {nxt['idx'] + 1}: {result}. Retrying.", "default")
+                elif n in (4, 10, 30):
+                    notify("Download keeps failing", f"Part {nxt['idx'] + 1}: {result}, {n} times in a row. "
+                           "Still retrying; I'll need a look.", "high")
+                await asyncio.sleep(min(60 * n, 15 * 60))
             # auth_retry: loop again immediately (fresh export page, new attempt)
 
 
