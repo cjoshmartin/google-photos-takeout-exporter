@@ -1,13 +1,14 @@
 """Stage 2: download every Takeout part, strictly one at a time, through the signed-in NAS browser.
 
 Design (PLAN.md §7 Stage 2):
-- The browser is a normally launched Chromium you signed into via noVNC; we only navigate and
-  watch downloads over CDP. We never type credentials.
+- The browser is a normally launched Chromium you signed into via noVNC; we navigate and watch
+  downloads over CDP. When Google asks for the password again, signin.auto_signin types it from a
+  root-only file (approved 2026-12-02); anything beyond the plain password page is left to you.
 - Google's own per-part "Number of times already downloaded" counter (on the export page) is the
   source of truth for the 5-download limit. We never start a part whose counter is >= MAX_GOOGLE_COUNT.
 - A part is only 'verified' after size + zip magic + full CRC check; then it's moved to zips/<name>.
-- If Google wants a sign-in, we notify and wait. If you finish signing in inside the same tab and the
-  download starts by itself, we pick it up.
+- If auto sign-in isn't possible or fails, we notify and wait. If you finish signing in inside the
+  same tab and the download starts by itself, we pick it up.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from pathlib import Path
 from .cdp import CDP
 from .db import DB
 from .notify import notify
+from .signin import auto_signin, password_mtime
 from .verify import VerifyError, verify_zip
 
 log = logging.getLogger("downloader")
@@ -39,6 +41,7 @@ NOVNC_URL_LAN = os.environ.get("NOVNC_URL_LAN", "")    # home network address
 AUTH_RE = re.compile(r"accounts\.google\.com|/signin/|/challenge/|ServiceLogin")
 COUNT_RE = re.compile(r"(takeout-\S+?\.zip) \(Number of times already downloaded: (\d+)\)")
 REMIND_AT = [15 * 60, 60 * 60, 4 * 60 * 60, 12 * 60 * 60]
+AUTO_MAX_PER_HOUR = 4                                  # never hammer Google's sign-in
 
 
 class Downloader:
@@ -48,6 +51,7 @@ class Downloader:
         self.dl = {"guid": None, "state": None, "received": 0, "total": 0, "last": 0.0, "file": None}
         self.verifying: dict[int, asyncio.Task] = {}
         self.capped: set[int] = set()
+        self.auto_attempts: list[float] = []
 
     def _start_verify(self, idx: int) -> None:
         async def run():
@@ -101,9 +105,31 @@ class Downloader:
             self.db.upsert_part(i, **fields)
         return tid, sess, parts
 
+    async def _try_auto(self, sess: str) -> str:
+        """One automatic sign-in attempt, unless the password file is missing, was already rejected,
+        or we've tried too often in the last hour."""
+        mt = password_mtime()
+        if mt is None:
+            return "no_password"
+        if self.db.get("pw_rejected_mtime") == mt:
+            return "skipped: saved password was rejected; waiting for a new one"
+        self.auto_attempts = [t for t in self.auto_attempts if time.time() - t < 3600]
+        if len(self.auto_attempts) >= AUTO_MAX_PER_HOUR:
+            return "skipped: too many automatic attempts this hour"
+        self.auto_attempts.append(time.time())
+        try:
+            res = await auto_signin(self.cdp, sess)
+        except Exception as e:
+            res = f"unknown: error {type(e).__name__}"
+        if res == "rejected":
+            self.db.set("pw_rejected_mtime", mt)
+        self.db.event("auto_signin", result=res)
+        log.info("auto sign-in: %s", res)
+        return res
+
     async def wait_for_signin(self, reason: str, sess: str) -> None:
-        """Wait until the tab showing Google's sign-in (session `sess`) leaves the sign-in pages,
-        or the download starts by itself after you sign in there. Other tabs are ignored."""
+        """Sign in automatically if possible; otherwise alert you and wait until the tab showing Google's
+        sign-in (session `sess`) leaves the sign-in pages, or the download starts by itself."""
         self.db.set("state", "auth_required")
         # Bring the sign-in tab to the front so it's what you see in the NAS browser page.
         for p in await self.cdp.pages():
@@ -111,14 +137,35 @@ class Downloader:
                 await self.cdp.send("Target.activateTarget", {"targetId": p["targetId"]})
                 break
         links = " | ".join(u for u in (NOVNC_URL, NOVNC_URL_LAN) if u)
-        notify("Google sign-in needed",
-               f"Takeout download paused ({reason}). Tap to open the NAS browser and sign in to Google. "
-               f"Links: {links}", priority="high", click=NOVNC_URL)
         t0 = time.time()
+        auto = await self._try_auto(sess)
+        alerted = False
+
+        def alert(res: str) -> None:
+            nonlocal alerted
+            alerted = True
+            if res.startswith("challenge:"):
+                notify("Approve Google's sign-in check",
+                       f"Takeout download paused ({reason}). The password went in, but Google wants an extra "
+                       f"check. Approve the prompt on your phone, or open the NAS browser. Links: {links}",
+                       priority="high", click=NOVNC_URL)
+            elif res == "rejected":
+                notify("Saved Google password was rejected",
+                       f"Takeout download paused ({reason}). Google said wrong password, so automatic sign-in is "
+                       f"off until the password is saved again. Sign in yourself: {links}",
+                       priority="high", click=NOVNC_URL)
+            else:
+                why = "" if res == "no_password" else f" Automatic sign-in didn't work ({res})."
+                notify("Google sign-in needed",
+                       f"Takeout download paused ({reason}).{why} Tap to open the NAS browser and sign in to "
+                       f"Google. Links: {links}", priority="high", click=NOVNC_URL)
+
+        if auto != "ok":
+            alert(auto)
         reminders = list(REMIND_AT)
         while True:
             await asyncio.sleep(15)
-            if self.dl["state"] == "inProgress":      # you signed in and the download started by itself
+            if self.dl["state"] == "inProgress":      # signed in and the download started by itself
                 break
             try:
                 cur = await self.cdp.evaluate(sess, "location.href") or ""
@@ -126,14 +173,24 @@ class Downloader:
                 cur = ""                               # tab closed or navigating; check again
             if cur and not AUTH_RE.search(cur) and "takeout.google.com" in cur:
                 break
-            if reminders and time.time() - t0 > reminders[0]:
+            # The password was saved while we were waiting: try it now instead of waiting for you.
+            if auto == "no_password" and password_mtime() is not None and "/challenge/pwd" in cur:
+                auto = await self._try_auto(sess)
+                if auto == "ok":
+                    continue
+                alert(auto)
+            if not alerted and time.time() - t0 > 180:  # auto sign-in "worked" but nothing moved on
+                alert(f"unknown: still on {cur.split('?')[0][:80]} 3 min after signing in")
+            if alerted and reminders and time.time() - t0 > reminders[0]:
                 reminders.pop(0)
                 notify("Still waiting for Google sign-in",
                        f"Paused for {int((time.time() - t0) / 60)} min. Links: {links}",
                        priority="high", click=NOVNC_URL)
         self.db.set("state", "running")
-        self.db.event("signed_in", waited_secs=round(time.time() - t0), reason=reason)
-        notify("Thanks, downloads resumed", f"Signed in after {int((time.time() - t0) / 60)} min.", priority="low")
+        self.db.event("signed_in", waited_secs=round(time.time() - t0), reason=reason, auto=auto)
+        if alerted:
+            notify("Thanks, downloads resumed", f"Signed in after {int((time.time() - t0) / 60)} min.",
+                   priority="low")
 
     # ---- one part -----------------------------------------------------------------
     async def download_part(self, idx: int, n_parts: int, sess: str) -> str:
