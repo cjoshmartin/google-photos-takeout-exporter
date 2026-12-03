@@ -158,6 +158,7 @@ class Downloader:
                     await self.wait_for_signin(f"part {idx + 1}", sess)
                     if self.dl["guid"] is None:
                         return "auth_retry"             # signed in but download didn't auto-start: retry
+                    self.db.upsert_part(idx, status="downloading")
                     started = time.time()
                     continue
                 return "no_download_started"
