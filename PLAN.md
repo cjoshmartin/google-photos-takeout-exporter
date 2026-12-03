@@ -557,6 +557,8 @@ Each test has a pass/fail result, and each result changes a specific part of the
 - [ ] Remove my sudo rule: `sudo cp /etc/sudoers.bak-takeout /etc/sudoers` (restores the original)
 - [ ] Remove my SSH key from `~/.ssh/authorized_keys` on the NAS (line ending `claude-takeout-project`), if you want
 - [ ] Delete `takeout-work/browser-profile` (Google session **and saved Google password** on the NAS) and sign the NAS browser out at myaccount.google.com → Security → Your devices
+- [ ] Start the torrent client again: `synopkg start <torrent-client>` (paused 2026-12-02 for the downloads)
+- [ ] Remove the download speed cap: `tc qdisc del dev <browser link> root` (gone anyway if the browser container restarts)
 - [ ] Delete `takeout-work/secrets/google-password` (the program's copy of your Google password)
 - [ ] Delete every `takeout-work` snapshot taken while the password was saved (from 2026-12-02 on); they contain a copy of the browser profile
 - [ ] Optional: change your Google password, since a copy sat on the NAS in Chromium's weakly protected store
@@ -615,3 +617,16 @@ Each test has a pass/fail result, and each result changes a specific part of the
 - Only **3 `-edited`** files.
 - Folders: **14,730 files are in `Photos from YYYY`**, the rest in a shared/partner album.
 - 1,803 base names appear more than once, e.g. Live Photo HEIC+MOV pairs and Pixel `.MP`/`.MP.jpg` pairs.
+
+## 18. Download interruptions on 2026-12-02 (what happened and what changed)
+
+- **Symptom:** part 5 failed 3 times ("Failed - Network error" in Chromium), each fresh start used one of Google's 5 downloads (part 5 is at 3/5).
+- **Not the internet or Google:** 0% packet loss to router and internet over 60 s; Google's CDN gave 80-100 MB/s.
+- **Cause: the SMR disk.** After ~165 GB of writes, sdd (Seagate ST4000DM004, SMR) sat at 99% busy doing ~8 operations/s while reorganising its shingled tracks. 4 KB synced writes took median 190-490 ms, worst 8.8-14 s. Chromium stops reading when it can't write, and Google drops the stalled connection. A torrent client (~62 MB/s of reads) was adding load. SMART is clean on all four disks; this is SMR behaviour, not a failing disk.
+- **Changes:**
+  - **the torrent client paused** (`synopkg stop <torrent-client>`) with your OK. **Start it again when downloads finish.**
+  - **Resume instead of restart.** Chromium keeps the partial file and its Resume continues with a Range request. **Tested: resuming did not change Google's counter (stayed 3).** The downloader now clicks Resume in chrome://downloads (after waiting for the busiest disk to drop below 85% busy), tracks progress from the file size, and only starts fresh after 5 resumes in a row make no progress. Partial files are kept across program restarts.
+  - **Download rate capped at ~11 MB/s** with `tc` (htb 120 Mbit + sfq) on the browser container's host link (`docker1ec0301`), so the SMR disk keeps up. This is lost if the browser container restarts; re-apply or remove at cleanup (`tc qdisc del dev <link> root`).
+  - Part 5 may use all 5 of Google's downloads (`MAX_GOOGLE_COUNT_OVERRIDES=5:5`, your call).
+  - "Download again part N" links are recognised; repeated failures alert once, then at 4/10/30 failures.
+

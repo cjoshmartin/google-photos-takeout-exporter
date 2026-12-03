@@ -46,6 +46,7 @@ services:
       - NTFY_URL=http://ntfy:80/takeout
       - AGENT_QUEUE=/work/agent/queue
       - MAX_GOOGLE_COUNT=3
+      - MAX_GOOGLE_COUNT_OVERRIDES=5:5         # part 5: user approved using all 5 (2026-12-02)
     volumes:
       - /volume1/takeout-work:/work:rw
 

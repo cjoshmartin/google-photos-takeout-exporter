@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .cdp import CDP
 from .db import DB
+from .chromedl import download_action, download_text, wait_for_calm_disks
 from .notify import notify
 from .signin import auto_signin, password_mtime
 from .verify import VerifyError, verify_zip
@@ -35,7 +36,12 @@ ZIPS = WORK / "zips"
 INCOMING = ZIPS / ".incoming"                       # our view
 BROWSER_INCOMING = "/storage/zips/.incoming"        # the browser container's view of the same folder
 MAX_GOOGLE_COUNT = int(os.environ.get("MAX_GOOGLE_COUNT", "3"))   # Google allows 5; keep 2 in reserve
+# Per-part exceptions you approved, e.g. "5:5" = part 5 may use all 5 of Google's downloads.
+MAX_OVERRIDES = {int(k) - 1: int(v) for k, v in (x.split(":") for x in
+                 os.environ.get("MAX_GOOGLE_COUNT_OVERRIDES", "").split(",") if x.strip())}
 STALL_SECS = int(os.environ.get("STALL_SECS", "600"))
+MAX_RESUMES = int(os.environ.get("MAX_RESUMES", "300"))
+DISK_BUSY_LIMIT = int(os.environ.get("DISK_BUSY_LIMIT", "85"))   # % busy of the busiest disk before (re)starting
 NOVNC_URL = os.environ.get("NOVNC_URL", "")            # Tailscale address (works anywhere)
 NOVNC_URL_LAN = os.environ.get("NOVNC_URL_LAN", "")    # home network address
 AUTH_RE = re.compile(r"accounts\.google\.com|/signin/|/challenge/|ServiceLogin")
@@ -53,6 +59,7 @@ class Downloader:
         self.capped: set[int] = set()
         self.auto_attempts: list[float] = []
         self.failures: dict[int, int] = {}           # consecutive download failures per part
+        self.current_idx: int | None = None
 
     def _start_verify(self, idx: int) -> None:
         async def run():
@@ -71,6 +78,8 @@ class Downloader:
             self.dl.update(guid=p["guid"], state="inProgress", file=p.get("suggestedFilename"),
                            received=0, total=0, last=time.time())
             log.info("download began: %s", p.get("suggestedFilename"))
+            if self.current_idx is not None:            # so an interrupted download can be resumed later
+                self.db.upsert_part(self.current_idx, path=str(INCOMING / p["guid"]))
         elif method == "Browser.downloadProgress" and p.get("guid") == self.dl["guid"]:
             self.dl.update(received=p.get("receivedBytes", 0), total=p.get("totalBytes", 0),
                            state=p.get("state"), last=time.time())
@@ -194,25 +203,46 @@ class Downloader:
                    priority="low")
 
     # ---- one part -----------------------------------------------------------------
+    @staticmethod
+    def _resumable_guid(row) -> str | None:
+        """The Chromium download id of this part's interrupted download, if its partial file still exists."""
+        path = row["path"] if row else None
+        if path and Path(path).parent == INCOMING and Path(path + ".crdownload").exists():
+            return Path(path).name
+        return None
+
     async def download_part(self, idx: int, n_parts: int, sess: str) -> str:
-        href = await self.cdp.evaluate(sess, f"""(() => {{ const a = Array.from(document.querySelectorAll('a[href]'))
-            .find(a => /takeout\\/download/.test(a.href) && /^Download (again )?part {idx + 1} of {n_parts}$/.test(a.getAttribute('aria-label')||''));
-            return a ? a.href : null; }})()""")
-        if not href:
-            return "link_not_found"
-        self.dl.update(guid=None, state=None, received=0, total=0, last=time.time())
-        for f in INCOMING.glob("*.crdownload"):        # leftovers of an interrupted attempt (one download at a time)
-            log.info("removing partial download %s (%.1f GB)", f.name, f.stat().st_size / 1e9)
-            f.unlink(missing_ok=True)
         row = self.db.part(idx)
-        self.db.upsert_part(idx, status="downloading", our_starts=(row["our_starts"] or 0) + 1, error=None)
-        self.db.event("download_start", idx=idx, name=row["name"])
+        guid = self._resumable_guid(row)
+        self.current_idx = idx
+        if guid:
+            # Continue the interrupted download in place: a resume doesn't count against Google's 5 downloads.
+            log.info("part %d: continuing interrupted download %s", idx + 1, guid)
+            self.dl.update(guid=guid, state="inProgress", received=0, total=row["total_bytes"] or 0, last=time.time())
+            self.db.upsert_part(idx, status="downloading", error=None)
+            self.db.event("download_continue", idx=idx, guid=guid)
+        else:
+            href = await self.cdp.evaluate(sess, f"""(() => {{ const a = Array.from(document.querySelectorAll('a[href]'))
+                .find(a => /takeout\\/download/.test(a.href) && /^Download (again )?part {idx + 1} of {n_parts}$/.test(a.getAttribute('aria-label')||''));
+                return a ? a.href : null; }})()""")
+            if not href:
+                return "link_not_found"
+            self.dl.update(guid=None, state=None, received=0, total=0, last=time.time())
+            for f in INCOMING.glob("*.crdownload"):    # leftovers no part can resume any more (one download at a time)
+                log.info("removing partial download %s (%.1f GB)", f.name, f.stat().st_size / 1e9)
+                f.unlink(missing_ok=True)
+            self.db.upsert_part(idx, status="downloading", our_starts=(row["our_starts"] or 0) + 1, error=None)
+            self.db.event("download_start", idx=idx, name=row["name"])
+            await self.cdp.navigate(sess, href)
         started = time.time()
-        await self.cdp.navigate(sess, href)
         last_log = 0.0
+        size_seen, size_at_resume, resumes, dead = -1, -1, 0, 0
         while True:
             await asyncio.sleep(5)
-            if self.dl["guid"] is None and time.time() - started > 30:
+            guid = self.dl["guid"]
+            if guid is None:
+                if time.time() - started <= 30:
+                    continue
                 cur = await self.cdp.evaluate(sess, "location.href") or ""
                 if AUTH_RE.search(cur):
                     self.db.upsert_part(idx, status="auth_required")
@@ -223,28 +253,53 @@ class Downloader:
                     started = time.time()
                     continue
                 return "no_download_started"
-            st = self.dl["state"]
-            if st == "completed":
+            # Progress comes from the file itself: after a resume Chromium sends no more CDP events.
+            part_f, final_f = INCOMING / f"{guid}.crdownload", INCOMING / guid
+            size = part_f.stat().st_size if part_f.exists() else (final_f.stat().st_size if final_f.exists() else 0)
+            if size > size_seen:
+                size_seen = size
+                self.dl["last"] = time.time()
+                self.dl["received"] = max(self.dl["received"], size)
+            total = self.dl["total"]
+            if self.dl["state"] == "completed" or (
+                    final_f.exists() and not part_f.exists() and (not total or final_f.stat().st_size == total)):
+                self.dl["received"] = final_f.stat().st_size
                 break
-            if st == "canceled":
-                return "canceled"
-            if self.dl["guid"] and time.time() - self.dl["last"] > STALL_SECS:
-                try:
-                    await self.cdp.send("Browser.cancelDownload", {"guid": self.dl["guid"]})
-                except Exception as e:
-                    log.warning("cancel failed: %s", e)
-                for f in INCOMING.glob(self.dl["guid"] + "*"):
-                    f.unlink(missing_ok=True)
-                return "stalled"
-            if time.time() - last_log > 60 and self.dl["guid"]:
+            quiet = time.time() - self.dl["last"]
+            if self.dl["state"] == "canceled" or quiet > 90:
+                desc = await download_text(self.cdp, guid)
+                failed = "Failed -" in desc
+                if failed or quiet > STALL_SECS:
+                    dead = dead + 1 if size_seen <= size_at_resume else 0
+                    if dead >= 5 or resumes >= MAX_RESUMES:
+                        log.warning("part %d: giving up resuming (%d resumes, last: %s)", idx + 1, resumes, desc[:80])
+                        return "canceled"
+                    if not failed:                      # stuck but not failed: pause first so Resume is offered
+                        await download_action(self.cdp, guid, "Pause")
+                        await asyncio.sleep(3)
+                    size_at_resume = size_seen
+                    resumes += 1
+                    waited = await wait_for_calm_disks(limit=DISK_BUSY_LIMIT, need=2, log=log)
+                    res = await download_action(self.cdp, guid, "Resume")
+                    reason = re.search(r"Failed - [^.]*?(?= Scanning| Show|$)", desc)
+                    log.info("part %d: resume %d at %.1f GB (%s; waited %ds for disks): %s", idx + 1, resumes,
+                             size_seen / 1e9, reason.group(0) if reason else "stuck", waited, res)
+                    self.db.event("download_resume", idx=idx, n=resumes, at_bytes=size_seen, waited=round(waited),
+                                  result=res, reason=reason.group(0) if reason else "stuck")
+                    if res != "clicked":
+                        return "canceled"
+                    self.dl.update(state="inProgress", last=time.time())
+                    continue
+            if time.time() - last_log > 60:
                 el = max(time.time() - started, 1)
-                self.db.upsert_part(idx, received_bytes=self.dl["received"], total_bytes=self.dl["total"])
+                self.db.upsert_part(idx, received_bytes=self.dl["received"], total_bytes=total)
                 self.db.set("speed_mb_s", round(self.dl["received"] / el / 1e6, 1))
                 last_log = time.time()
         el = max(time.time() - started, 1)
         self.db.upsert_part(idx, status="downloaded", received_bytes=self.dl["received"],
-                            total_bytes=self.dl["total"], path=str(INCOMING / self.dl["guid"]))
-        self.db.event("download_done", idx=idx, secs=round(el), mb_s=round(self.dl["received"] / el / 1e6, 1))
+                            total_bytes=self.dl["total"] or self.dl["received"], path=str(INCOMING / self.dl["guid"]))
+        self.db.event("download_done", idx=idx, secs=round(el), resumes=resumes,
+                      mb_s=round(self.dl["received"] / el / 1e6, 1))
         return "completed"
 
     async def verify_part(self, idx: int) -> bool:
@@ -270,32 +325,17 @@ class Downloader:
         return True
 
     async def adopt_inflight(self) -> None:
-        """After a restart of this program (the browser keeps downloading on its own), find the
-        download that was in progress instead of starting a new attempt."""
+        """After a restart of this program: a part that was downloading either finished meanwhile or is
+        marked failed; download_part then continues its partial file (or watches it if Chromium is still
+        downloading it) instead of starting over."""
         for p in self.db.parts():
-            if p["status"] != "downloading":
+            if p["status"] not in ("downloading", "auth_required"):
                 continue
-            partials = sorted(INCOMING.glob("*.crdownload"), key=lambda f: f.stat().st_mtime)
-            if partials:
-                f = partials[-1]
-                s0 = f.stat().st_size
-                await asyncio.sleep(60)
-                if f.exists() and f.stat().st_size > s0:
-                    log.info("adopting in-flight download %s for part %d", f.name, p["idx"] + 1)
-                    guid = f.name[: -len(".crdownload")]
-                    while (INCOMING / f.name).exists():
-                        await asyncio.sleep(15)
-                    final = INCOMING / guid
-                    if final.exists():
-                        self.db.upsert_part(p["idx"], status="downloaded", path=str(final),
-                                            total_bytes=p["total_bytes"] or final.stat().st_size)
-                        continue
-                for g in INCOMING.glob("*.crdownload"):
-                    g.unlink(missing_ok=True)
-            done = [f for f in INCOMING.iterdir() if not f.name.endswith(".crdownload")]
-            if done and p["total_bytes"] and any(f.stat().st_size == p["total_bytes"] for f in done):
-                f = next(f for f in done if f.stat().st_size == p["total_bytes"])
-                self.db.upsert_part(p["idx"], status="downloaded", path=str(f))
+            path = p["path"]
+            if (path and Path(path).parent == INCOMING and Path(path).exists()
+                    and not Path(path + ".crdownload").exists()
+                    and (not p["total_bytes"] or Path(path).stat().st_size == p["total_bytes"])):
+                self.db.upsert_part(p["idx"], status="downloaded")
             else:
                 self.db.upsert_part(p["idx"], status="failed", error="interrupted by restart")
 
@@ -334,8 +374,12 @@ class Downloader:
                 self.db.set("state", "all_verified")
                 notify("All Takeout parts downloaded", f"All {len(parts)} parts are on the NAS and verified.")
                 return
+            # Failed parts go to the back, so one bad part can't burn its downloads in a row.
+            # A part whose partial file can be resumed goes first (resuming is free).
+            todo.sort(key=lambda p: (self._resumable_guid(p) is None and (
+                p["status"] == "failed" or self.failures.get(p["idx"], 0) > 0), p["idx"]))
             nxt = todo[0]
-            if (nxt["google_count"] or 0) >= MAX_GOOGLE_COUNT:
+            if (nxt["google_count"] or 0) >= MAX_OVERRIDES.get(nxt["idx"], MAX_GOOGLE_COUNT):
                 self.capped.add(nxt["idx"])
                 self.db.upsert_part(nxt["idx"], status="failed",
                                     error=f"Google download counter at {nxt['google_count']}/5; not auto-starting")
