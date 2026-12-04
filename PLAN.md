@@ -31,8 +31,8 @@ Status: **plan, not yet built**. Written 2026-12-03 from your answers, three res
 | Automatic Google sign-in (2026-12-02) | **Yes, you asked for it.** Chromium won't fill its saved password for CDP clicks, so the program types the password from `takeout-work/secrets/google-password` (root-only, 600), saved once through a one-time HTTPS form (`tools/pwform.sh`, link sent via ntfy, closes after use or 30 min). It then presses Next. It only handles Google's plain password page; a phone prompt, captcha, account chooser or "Wrong password" alerts you instead. A rejected password is never retried, and there are at most 4 attempts an hour. Risk: Google may add checks for automated sign-ins, and the file alone opens your account while 2FA is off |
 | Saved password in the NAS browser (2026-12-02) | **Yes.** Pasting into the remote browser doesn't work from your phone, so Chromium's password manager is on (policy `PasswordManagerEnabled=true`, leak check off). Chromium fills the password; you still tap Next and approve the prompt. The program never presses anything. Risk accepted: the container has no keyring, so Chromium's "basic" store protects the password only with a key built into Chromium. Anyone who can read `browser-profile` or log into noVNC can read it, and while 2FA is off it alone opens the account |
 | Remote sign-in page | LAN + Tailscale only, never exposed to the internet |
-| Destination | Personal Space vs Shared Space: **you choose in the UI after install** |
-| Folder layout | **You choose in the UI after install** (e.g. YYYY/MM, or match your existing layout) |
+| Destination (2026-12-04) | **Shared Space** (`/volume1/photo`), next to the existing library |
+| Folder layout (2026-12-04) | **`Google Photos/YYYY/MM/`** inside `/volume1/photo` (date taken) |
 | Media types | Photos, videos, Live/Motion photos, screenshots, GIFs, RAW: everything |
 | Edited photos | **Edited version only.** Originals that have a `-edited` sibling are skipped |
 | Albums | Not recreated. Album folders are used only to find unique files |
@@ -50,6 +50,7 @@ Status: **plan, not yet built**. Written 2026-12-03 from your answers, three res
 | Background load | Pause **Synology Drive Server** and **Cloud Sync** during dedupe |
 | Old Oct-2025 Takeout zips | **Delete now.** The tool permission I'm running under blocked me from deleting it, so you need to run this step (§13, pre-flight) |
 | Plan location | This file (local git repo) |
+| After downloads (2026-12-04) | Password file and browser profile **deleted** (your call); browser and downloader stopped; the torrent client restarted; speed cap removed |
 | Export | **16 parts, 672.65 GB.** Expires ~7 days after creation (≈ Dec 9–10) |
 | Build order | **Downloader first**, so all 16 parts are on the NAS before expiry. Then extraction, metadata and dedupe are built and run on the downloaded zips |
 | Default time zone (photos without GPS) | America/Chicago |
@@ -557,7 +558,7 @@ Each test has a pass/fail result, and each result changes a specific part of the
 - [ ] Remove my sudo rule: `sudo cp /etc/sudoers.bak-takeout /etc/sudoers` (restores the original)
 - [ ] Remove my SSH key from `~/.ssh/authorized_keys` on the NAS (line ending `claude-takeout-project`), if you want
 - [ ] Delete `takeout-work/browser-profile` (Google session **and saved Google password** on the NAS) and sign the NAS browser out at myaccount.google.com → Security → Your devices
-- [ ] Start the torrent client again: `synopkg start <torrent-client>` (paused 2026-12-02 for the downloads)
+- [ ] Start the paused packages again: `synopkg start <torrent-client>`, `synopkg start SynologyDrive`, `synopkg start CloudSync`. the torrent client was paused 2026-12-02 for the downloads and restarted 2026-12-04; all three were paused 2026-12-04 01:10 for the import work at your request
 - [ ] Remove the download speed cap: `tc qdisc del dev <browser link> root` (gone anyway if the browser container restarts)
 - [ ] Delete `takeout-work/secrets/google-password` (the program's copy of your Google password)
 - [ ] Delete every `takeout-work` snapshot taken while the password was saved (from 2026-12-02 on); they contain a copy of the browser profile
@@ -630,3 +631,23 @@ Each test has a pass/fail result, and each result changes a specific part of the
   - Part 5 may use all 5 of Google's downloads (`MAX_GOOGLE_COUNT_OVERRIDES=5:5`, your call).
   - "Download again part N" links are recognised; repeated failures alert once, then at 4/10/30 failures.
 
+
+## 19. Phase 0 results, part 2 (2026-12-04, NAS time)
+
+| # | Result | Design change |
+|---|---|---|
+| 0.4 ignored folders | ❌ **None.** Synology Photos indexed test images within ~10 s in `#takeout-quarantine`, `@takeout-staging`, `.takeout-staging`, a normal folder, and a `root:root 700` folder with ACLs removed. It also notices files written over SSH/containers (§5.6 was too pessimistic) | Extract and fix metadata in `takeout-work/staging`; **copy** finished files into `/volume1/photo/Google Photos/YYYY/MM/`. Quarantine lives in `takeout-work/quarantine` (copy + delete from `/photo`) |
+| 0.5 snapshots | ✅ Host agent `snapshot.create` on `photo` took 18 s; a deleted test file came back from `/volume1/@sharesnap/photo/<GMT…>/` with matching MD5; `snapshot.delete` worked | Restore with plain `cp` (not `cp -a`) so the file inherits the share's ACLs |
+| 0.6 exiftool `ImageDataHash` | exiftool 13.65 (SHA-256 verified). Images (890, 3.1 GB, cold cache): **1.7 files/s with 1 process, 4.5 files/s with 4** (16 MB/s, CPU-bound). Videos (30, 9.9 GB): 67 / 90 MB/s | Too slow to run on ~106k images (~6.5 h). Run it **only on candidate groups** (same dimensions + pHash distance 0) to confirm "same pixels, different metadata" |
+| 0.8 Live Photos | ✅ Synology Photos 1.3.4 already pairs 4,509 Live Photos (`live_additional`, keyed by Apple's ContentIdentifier; HEIC/JPG is the main unit, MOV the secondary) | Place each still + MOV in the **same folder with the same base name**, folder chosen from the still's date; rename both together on a name clash |
+| 0.9 re-index | ✅ `synofoto-bin-index-tool -t basic -i <folder>` indexes one folder; `-t basic_reindex` re-checks existence (5 min 22 s for all of `/photo`). Status: `synofoto-bin-check-index-status` | The host agent runs it on `Google Photos/` after placement; nothing for you to click |
+
+| 0.7 pHash threshold | 180 library images (120 JPG + 60 HEIC) re-saved at q95/85/70, resized 50%/25%, HEIC→JPEG: **every copy within 64-bit distance ≤ 2 and 256-bit ≤ 6**. 400 consecutive shots ≤ 10 s apart from the Takeout zips (different photos): **57/400 also within 64-bit ≤ 2; 12/400 within 256-bit ≤ 8**, some bursts at 256-bit 4. Unrelated photos: 0/2000 at 64-bit ≤ 2 | **No threshold separates burst shots from true copies.** Perceptual matches are never moved automatically: they go to the review page side by side, and you decide. Only byte-identical files and same-pixel files (`ImageDataHash`) are quarantined automatically. Candidate rule: 64-bit ≤ 2 **and** 256-bit ≤ 6 (catches 100% of the copies tested) |
+
+**Takeout inventory (all 16 zips, from the zip directories):** 233,001 files: 101,184 `.json`; ~94k images (jpg 50,186, heic 31,174, png 6,468, arw 2,242, jpeg 1,340, nef 1,249, `.MP` 1,141, gif 256, other); ~37.6k videos (mp4 31,191 = 295 GB, mov 6,250 = 203 GB, mkv/avi/mpeg/other ~26 GB). 600 `-edited` files. With the existing library that is **~106k images**, not the ~60k assumed in §4.2, so:
+- full-file hashes only for files whose **size matches another file's** (most videos are unique by size, which saves most of ~1.3 TB of reads);
+- pHash for all images: ~52k JPEG ÷ 10.7/s + ~34k HEIC ÷ 44.6/s + ~10k other ÷ 16/s ≈ **1 h 45 min**.
+
+**Disk load (2026-12-04):** sdd (SMR) ran at 100% busy while the other three disks were ~40% for the same work. Synology Drive's `syno-cloud-clientd` read ~14 MB/s nonstop. With your OK, Synology Drive, Cloud Sync and the torrent client are paused until the import is done (§14). A backup from another computer was writing over SMB and was left alone.
+
+**Leftover:** an empty folder record `/.takeout-staging` stays in Synology Photos' database after the test (no files; `basic_reindex` didn't clear it). Left as is rather than editing Photos' database by hand.
