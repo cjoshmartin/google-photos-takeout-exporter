@@ -44,6 +44,8 @@ Status: **plan, not yet built**. Written 2026-12-03 from your answers, three res
 | Dedupe scope | `/volume1/photo` plus the imported photos. Non-media files (zip, psd, prproj, plist, .DS_Store, GoPro .THM/.LRV) are ignored |
 | Duplicate types | (a) byte-identical, (b) same pixels with different metadata, (c) same image re-saved/resized/converted. Videos: exact only |
 | Duplicate action | Move to quarantine + review page; you approve deletion |
+| Dedupe order (2026-12-04) | **Before copying into `/photo`.** Prepared Takeout files are checked against the library and each other in `takeout-work/staging`; only keepers are copied into `Google Photos/YYYY/MM`. A NAS file that loses to a better Takeout copy moves to `takeout-work/quarantine` |
+| Look-alike matches (2026-12-04) | **Review side by side.** Only byte-identical and same-pixel duplicates are handled automatically; perceptual matches wait for your choice (test 0.7) |
 | Keeper order | **Resolution > existing NAS copy > more metadata > original format** |
 | Safety | **No backup exists** (confirmed). **Btrfs snapshots** before every step that changes files (Snapshot Replication app) |
 | Notifications | Self-hosted **ntfy** on the NAS (phone reaches it via Tailscale). Verified working on your phone. DSM desktop notifications dropped: DSM 7.1's `synodsmnotify` accepts only built-in message keys |
