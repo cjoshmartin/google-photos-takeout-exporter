@@ -41,6 +41,52 @@ review page.
 - The **Snapshot Replication** package (used to snapshot the photo share before placement)
 - Synology Photos, if that's where the photos should end up
 - An ntfy app on your phone; Tailscale (or another VPN) if you want to follow along away from home
+- **Google 2-Step Verification turned off for the duration of the download** (see below)
+
+## Before you start: turn off Google 2-Step Verification
+
+**You will have to turn off 2-Step Verification (2FA) on your Google Account while the Takeout
+download runs.** Google makes you sign in again roughly once per 50 GB part, so a large library means
+a dozen or more sign-ins over a day. Automatic sign-in (`AUTO_SIGNIN=1`, see
+[below](#automatic-sign-in-off-by-default)) is what makes the download hands-off, and it can only type
+a password: it cannot answer a phone prompt or a code. With 2-Step Verification on, every part waits
+until you approve the sign-in yourself.
+
+Turning it off weakens your account, so do it right before the download starts and **turn it back on
+as soon as the last part is verified.** Use a strong, unique Google password while it's off.
+
+### Turn it off
+
+On a computer (steps from [Google's help page](https://support.google.com/accounts/answer/1064203)):
+
+1. Go to your Google Account: [myaccount.google.com](https://myaccount.google.com).
+2. Open **Security** ("Security & sign-in"), then select **2-Step Verification**. Google may ask you to
+   sign in again.
+3. Select **Turn off**.
+4. In the confirmation pop-up, select **Turn off** again.
+
+Google also recommends that you:
+- **destroy your backup codes** for this account (new ones are issued when you turn 2FA back on);
+- **remove app passwords you no longer use**: **Security** → **How you sign in to Google** →
+  **App passwords** → **Remove**.
+
+You may not be able to turn it off if your account is a **Google Workspace** (work or school) account
+whose administrator requires 2-Step Verification, or if you're enrolled in Google's **Advanced
+Protection Program**. In that case leave `AUTO_SIGNIN=0` and approve each sign-in yourself through
+the noVNC page (port 5800); the download still works, it just needs you once per part.
+
+Even with 2-Step Verification off, Google sometimes asks you to confirm a sign-in on your phone
+("Is it you trying to sign in?"). The program notices and sends you a notification; approve it on
+your phone or in the noVNC page, and the download continues.
+
+### Turn it back on when the download is done
+
+1. [myaccount.google.com](https://myaccount.google.com) → **Security** → **2-Step Verification** →
+   **Turn on**, and follow the prompts.
+2. Save the new backup codes somewhere safe.
+3. On the NAS, delete the saved password and the browser's Google session:
+   `/volume1/takeout-work/secrets/google-password` and `/volume1/takeout-work/browser-profile`.
+4. Optionally change your Google password, since it was stored on the NAS during the download.
 
 ## Setup (outline)
 
@@ -53,9 +99,13 @@ review page.
    short allow-list of actions for them (snapshots, pausing named packages, indexing one folder).
 4. In Google Takeout, export **Google Photos only** with **50 GB** parts, then put the "Manage
    exports" URL into `secrets/app.env`.
-5. `docker-compose up -d` in `/volume1/takeout-work/deploy`, open the noVNC page (port 5800) and sign
-   in to Google. Downloads start on their own.
-6. When all parts are verified, start the import pipeline (`python -m takeout.pipeline` in the app
+5. [Turn off 2-Step Verification](#before-you-start-turn-off-google-2-step-verification), set
+   `AUTO_SIGNIN=1` in `deploy/.env`, and run `tools/pwform.sh` to save your Google password through
+   the one-time form it sends to your phone.
+6. `docker-compose up -d` in `/volume1/takeout-work/deploy`, open the noVNC page (port 5800) and sign
+   in to Google once. Downloads start on their own; when everything is verified, turn 2-Step
+   Verification back on.
+7. When all parts are verified, start the import pipeline (`python -m takeout.pipeline` in the app
    image). It stops before placement and notifies you; review duplicates on the dashboard (port
    8765), then run `python -m takeout.place` (with `--dry-run` first).
 
@@ -74,14 +124,17 @@ review page.
 ### Automatic sign-in (off by default)
 
 Google asks you to sign in again roughly once per 50 GB part. The downloader can type your Google
-password itself (`AUTO_SIGNIN=1` plus a one-time form, `tools/pwform.sh`). It's **off by default** for
-good reasons:
-- it only works with Google 2-Step Verification turned off, which weakens your account;
+password itself (`AUTO_SIGNIN=1` plus a one-time form, `tools/pwform.sh`). It's needed for a
+hands-off download, but it's **off by default** so that nobody turns it on without knowing that:
+- it only works with Google 2-Step Verification turned off, which weakens your account
+  ([how to turn it off and back on](#before-you-start-turn-off-google-2-step-verification));
 - the password sits in a root-only file on the NAS until you delete it;
+- it only handles Google's plain password page; a phone prompt, captcha or "wrong password" sends you
+  a notification instead, and a rejected password is never retried;
 - Google may treat automated sign-ins as suspicious.
 
-Leave it off unless you understand and accept that. If you use it, turn 2-Step Verification back on
-and delete `secrets/google-password` and the browser profile as soon as the downloads finish.
+When the downloads finish, turn 2-Step Verification back on and delete `secrets/google-password` and
+the browser profile.
 
 ## Lessons worth knowing before you start
 
