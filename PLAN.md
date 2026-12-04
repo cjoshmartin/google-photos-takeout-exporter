@@ -1,6 +1,14 @@
-# Google Takeout → Synology Photos importer and deduper (DS1815+)
+# Case study: Google Takeout → Synology Photos (DS1815+)
 
-Status: **plan, not yet built**. Written 2026-12-03 from your answers, three research reports, and benchmarks run on your NAS (`my-nas`, 192.0.2.10) and this Mac mini.
+> **What this file is.** The working plan and log from one real migration (~105k photos and videos,
+> 672 GB of Takeout zips, a Synology DS1815+ on DSM 7.1). It is written to the owner of that NAS ("you"),
+> with personal details replaced by placeholders (`my-nas`, `nasuser`, documentation IP addresses).
+> It records every decision, measurement and failure as it happened, so sections disagree with each
+> other where the plan changed later: **§17–§20 are the most recent**. For the general design, start
+> with [`README.md`](README.md) and [`docs/GENERALIZATION_PLAN.md`](docs/GENERALIZATION_PLAN.md).
+
+Originally written 2026-12-03 from the owner's answers, three research reports, and benchmarks run on
+the NAS (`my-nas`, 192.0.2.10) and a Mac mini.
 
 ---
 

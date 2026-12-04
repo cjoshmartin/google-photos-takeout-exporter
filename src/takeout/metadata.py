@@ -2,7 +2,7 @@
 
 Per file (PLAN.md §7 stage 4, your decisions in §2):
   capture time   images: EXIF DateTimeOriginal/CreateDate/OffsetTimeOriginal from Google's photoTakenTime,
-                 converted to local time (time zone from GPS, else America/Chicago)
+                 converted to local time (time zone from GPS, else DEFAULT_TZ / TZ)
                  videos: QuickTime CreateDate (UTC, per the QuickTime spec) + Keys:CreationDate (local+offset)
   GPS            only if the file has none and Google's is non-zero
   description    only if the file has none
@@ -27,7 +27,7 @@ from .extract import STAGING
 from .inventory import connect
 
 log = logging.getLogger("metadata")
-DEFAULT_TZ = os.environ.get("DEFAULT_TZ", "America/Chicago")
+DEFAULT_TZ = os.environ.get("DEFAULT_TZ") or os.environ.get("TZ") or "UTC"   # for photos without GPS
 WRITABLE = {"jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "webp", "gif", "mp4", "mov", "m4v", "mp",
             "3gp", "arw", "nef", "cr2", "dng", "avif"}
 VIDEO = {"mp4", "mov", "m4v", "mp", "3gp", "mkv", "avi", "mpeg", "mpg", "wmv", "webm", "mts", "m2ts"}

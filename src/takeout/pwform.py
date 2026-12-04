@@ -22,8 +22,8 @@ from .signin import PW_FILE
 
 PORT = int(os.environ.get("PWFORM_PORT", "8766"))
 CERT_DIR = Path(os.environ.get("WORK", "/work")) / "browser-profile" / "certs"
-HOSTS = [h for h in (os.environ.get("PWFORM_HOST_TS", "100.64.0.10"),
-                     os.environ.get("PWFORM_HOST_LAN", "192.0.2.10")) if h]
+# Addresses at which your phone can reach the NAS (e.g. its Tailscale and LAN IPs), comma-separated.
+HOSTS = [h.strip() for h in os.environ.get("NAS_HOSTS", "").split(",") if h.strip()]
 TOKEN = secrets.token_urlsafe(24)
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Save Google password</title><style>body{{font:17px -apple-system,system-ui,sans-serif;margin:24px;max-width:28em}}

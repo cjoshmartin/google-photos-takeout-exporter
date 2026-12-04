@@ -1,5 +1,6 @@
 # Google Takeout -> Synology importer. Compose file format 3.7 (docker-compose 1.28.5 on DSM 7.1.1).
 # Deployed to /volume1/takeout-work/deploy on the NAS. Secrets live in /volume1/takeout-work/secrets (root-only).
+# Per-install values come from deploy/.env (copy deploy/.env.example).
 version: "3.7"
 
 services:
@@ -11,9 +12,9 @@ services:
     mem_limit: 2g
     env_file: /volume1/takeout-work/secrets/browser.env   # WEB_AUTHENTICATION_USERNAME / _PASSWORD
     environment:
-      - USER_ID=1026            # nasuser
-      - GROUP_ID=100            # users
-      - TZ=America/Chicago
+      - USER_ID=${PHOTO_UID:-1026}   # owner of downloaded files (DSM user id)
+      - GROUP_ID=${PHOTO_GID:-100}   # users
+      - TZ=${TZ:-UTC}
       - KEEP_APP_RUNNING=1
       - CHROMIUM_REMOTE_DEBUGGING=1
       - WEB_AUTHENTICATION=1
@@ -40,13 +41,15 @@ services:
     depends_on: [browser, ntfy]
     env_file: /volume1/takeout-work/secrets/app.env     # ARCHIVE_URL, NTFY_TOKEN, NOVNC_URL
     environment:
-      - TZ=America/Chicago
+      - TZ=${TZ:-UTC}
       - WORK=/work
       - CDP_ENDPOINT=http://browser:9222
       - NTFY_URL=http://ntfy:80/takeout
       - AGENT_QUEUE=/work/agent/queue
-      - MAX_GOOGLE_COUNT=3
-      - MAX_GOOGLE_COUNT_OVERRIDES=5:5         # part 5: user approved using all 5 (2026-12-02)
+      - MAX_GOOGLE_COUNT=${MAX_GOOGLE_COUNT:-3}           # stop a part before Google's 5-download limit
+      - MAX_GOOGLE_COUNT_OVERRIDES=${MAX_GOOGLE_COUNT_OVERRIDES:-}   # e.g. "5:5" = part 5 may use all 5
+      - NAS_HOSTS=${NAS_HOSTS:-}
+      - AUTO_SIGNIN=${AUTO_SIGNIN:-0}
     volumes:
       - /volume1/takeout-work:/work:rw
 
@@ -57,8 +60,8 @@ services:
     command: serve
     mem_limit: 128m
     environment:
-      - TZ=America/Chicago
-      - NTFY_BASE_URL=http://100.64.0.10:8090      # NAS Tailscale address
+      - TZ=${TZ:-UTC}
+      - NTFY_BASE_URL=${NTFY_BASE_URL}             # e.g. http://<NAS Tailscale IP>:8090
       - NTFY_CACHE_FILE=/var/lib/ntfy/cache.db
       - NTFY_AUTH_FILE=/var/lib/ntfy/auth.db
       - NTFY_AUTH_DEFAULT_ACCESS=deny-all

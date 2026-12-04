@@ -5,3 +5,8 @@ __pycache__/
 secrets/
 *.zip
 state/
+
+# local/NAS-only files
+deploy/.env
+*.bundle
+.DS_Store

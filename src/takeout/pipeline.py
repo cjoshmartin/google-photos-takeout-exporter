@@ -16,7 +16,8 @@ from .inventory import connect
 from .notify import notify
 
 log = logging.getLogger("pipeline")
-DASH = os.environ.get("DASHBOARD_URLS", "https://192.0.2.10:8765 | https://100.64.0.10:8765")
+DASH = " | ".join(f"https://{h.strip()}:8765" for h in os.environ.get("NAS_HOSTS", "").split(",") if h.strip()) \
+    or "the dashboard (port 8765)"
 STAGES = [("plan", plan.build), ("extract", extract.extract_all), ("probe", probe.probe_all),
           ("phash", phash.phash_all), ("dedupe", dedupe.run), ("metadata", metadata.run)]
 

@@ -48,6 +48,9 @@ AUTH_RE = re.compile(r"accounts\.google\.com|/signin/|/challenge/|ServiceLogin")
 COUNT_RE = re.compile(r"(takeout-\S+?\.zip) \(Number of times already downloaded: (\d+)\)")
 REMIND_AT = [15 * 60, 60 * 60, 4 * 60 * 60, 12 * 60 * 60]
 AUTO_MAX_PER_HOUR = 4                                  # never hammer Google's sign-in
+# Typing the Google password automatically is OFF unless explicitly enabled. It weakens account
+# security and only works with 2-Step Verification off; see README "Automatic sign-in".
+AUTO_SIGNIN = os.environ.get("AUTO_SIGNIN", "0") == "1"
 
 
 class Downloader:
@@ -118,6 +121,8 @@ class Downloader:
     async def _try_auto(self, sess: str) -> str:
         """One automatic sign-in attempt, unless the password file is missing, was already rejected,
         or we've tried too often in the last hour."""
+        if not AUTO_SIGNIN:
+            return "disabled"
         mt = password_mtime()
         if mt is None:
             return "no_password"
