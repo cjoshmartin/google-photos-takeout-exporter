@@ -13,16 +13,27 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .cdp import CDP
 
-_ACT = """((guid, action) => { const m=document.querySelector('downloads-manager'); if(!m) return 'no_page';
-  const item=[...m.shadowRoot.querySelectorAll('downloads-item')].find(i=>i.shadowRoot.textContent.includes(guid));
+_ACT = """((guid, action) => { const m=document.querySelector('downloads-manager'); if(!m||!m.shadowRoot) return 'no_page';
+  const item=[...m.shadowRoot.querySelectorAll('downloads-item')].find(i=>i.shadowRoot&&i.shadowRoot.textContent.includes(guid));
   if(!item) return 'not_found';
   const els=[...item.shadowRoot.querySelectorAll('cr-button,button,[role=menuitem]')];
   const b=els.find(e=>(e.innerText||e.textContent||'').trim()===action);
   if(!b) return 'no_button:'+els.map(e=>(e.innerText||e.textContent||'').trim()).filter(Boolean).join('/');
   b.click(); return 'clicked'; })"""
-_TEXT = """((guid) => { const m=document.querySelector('downloads-manager'); if(!m) return '';
-  const item=[...m.shadowRoot.querySelectorAll('downloads-item')].find(i=>i.shadowRoot.textContent.includes(guid));
+_TEXT = """((guid) => { const m=document.querySelector('downloads-manager'); if(!m||!m.shadowRoot) return 'no_page';
+  const item=[...m.shadowRoot.querySelectorAll('downloads-item')].find(i=>i.shadowRoot&&i.shadowRoot.textContent.includes(guid));
   return item ? item.shadowRoot.textContent.replace(/\\s+/g, ' ').trim() : ''; })"""
+
+
+async def _eval_when_ready(cdp: "CDP", sess: str, expr: str):
+    """chrome://downloads renders asynchronously; retry until downloads-manager exists (max ~15 s)."""
+    res = "no_page"
+    for _ in range(15):
+        await asyncio.sleep(1)
+        res = await cdp.evaluate(sess, expr)
+        if res != "no_page":
+            return res
+    return res
 
 
 async def download_text(cdp: "CDP", guid: str) -> str:
@@ -30,8 +41,8 @@ async def download_text(cdp: "CDP", guid: str) -> str:
     tid = (await cdp.send("Target.createTarget", {"url": "chrome://downloads", "background": True}))["targetId"]
     try:
         sess = await cdp.attach(tid)
-        await asyncio.sleep(2)
-        return await cdp.evaluate(sess, f"{_TEXT}({guid!r})") or ""
+        res = await _eval_when_ready(cdp, sess, f"{_TEXT}({guid!r})")
+        return "" if res == "no_page" else (res or "")
     finally:
         await cdp.send("Target.closeTarget", {"targetId": tid})
 
@@ -41,8 +52,7 @@ async def download_action(cdp: "CDP", guid: str, action: str) -> str:
     tid = (await cdp.send("Target.createTarget", {"url": "chrome://downloads", "background": True}))["targetId"]
     try:
         sess = await cdp.attach(tid)
-        await asyncio.sleep(2)
-        return await cdp.evaluate(sess, f"{_ACT}({guid!r}, {action!r})")
+        return await _eval_when_ready(cdp, sess, f"{_ACT}({guid!r}, {action!r})")
     finally:
         await cdp.send("Target.closeTarget", {"targetId": tid})
 

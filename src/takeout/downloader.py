@@ -366,11 +366,15 @@ class Downloader:
                     await asyncio.gather(*self.verifying.values(), return_exceptions=True)
                     continue                      # a failed verify puts its part back in the to-do list
                 if self.capped:
+                    if self.db.get("state") == "needs_attention":
+                        return                    # already told you; don't repeat after a restart
                     self.db.set("state", "needs_attention")
                     notify("Downloads finished except some parts",
                            f"Parts {', '.join(str(i + 1) for i in sorted(self.capped))} hit the safety limit "
                            "on Google's 5-download counter and need a manual decision.", priority="high")
                     return
+                if self.db.get("state") == "all_verified":
+                    return                        # already told you; don't repeat after a restart
                 self.db.set("state", "all_verified")
                 notify("All Takeout parts downloaded", f"All {len(parts)} parts are on the NAS and verified.")
                 return
@@ -412,6 +416,10 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     db = DB(WORK / "state" / "takeout.db")
     await Downloader(db).run()
+    # Nothing left to do. Stay idle instead of exiting: Docker's restart policy would otherwise
+    # restart us in a loop (on 2026-12-03 that re-sent "All parts downloaded" ~630 times).
+    logging.getLogger("downloader").info("finished; idling until stopped")
+    await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
