@@ -656,3 +656,23 @@ Each test has a pass/fail result, and each result changes a specific part of the
 **Disk load (2026-12-04):** sdd (SMR) ran at 100% busy while the other three disks were ~40% for the same work. Synology Drive's `syno-cloud-clientd` read ~14 MB/s nonstop. With your OK, Synology Drive, Cloud Sync and the torrent client are paused until the import is done (§14). A backup from another computer was writing over SMB and was left alone.
 
 **Leftover:** an empty folder record `/.takeout-staging` stays in Synology Photos' database after the test (no files; `basic_reindex` didn't clear it). Left as is rather than editing Photos' database by hand.
+
+## 20. Import pipeline as built (2026-12-04)
+
+Order changed from §7 by your decisions (dedupe before placement) and Phase 0 (no hidden folders in `/photo`):
+
+| Stage | Module | Writes | Result so far |
+|---|---|---|---|
+| Index zips + sidecars (no extraction) | `inventory.py` | `state/import.db` | 233,001 members, 101,152 sidecars, 0 unsafe entries, 6 min |
+| Plan | `plan.py`, `sidecars.py` | `item` table | 105,153 files to import (73,826 images, 31,293 videos, 34 extensionless), 582 GB; 471 edited originals + 7 trashed skipped; 22,624 Live pairs; sidecar match 122,899/122,902 |
+| Extract | `extract.py` | `takeout-work/staging` | ~45–70 MB/s, one zip at a time |
+| Read metadata | `probe.py` | `probe` table | 42 files/s (exiftool stay-open ×4) |
+| Fingerprints | `phash.py` | `phash` table | test 0.7 method |
+| Duplicates | `dedupe.py` | `dup_group`, `dup_member`, `decision` | exact / same pixels / Live motion automatic; look-alikes to review |
+| Write metadata | `metadata.py` | staged files only | fills missing date (tz from GPS via timezonefinder, else America/Chicago), GPS, description, Rating 5, `archived` |
+| **Place (waits for your OK)** | `place.py` | `/volume1/photo/Google Photos/YYYY/MM`, `takeout-work/quarantine` | snapshot first, Synology Photos paused during the copy, undo script |
+| People mapping (after Synology face recognition) | to build | via Synology Photos API | proposals on the review page |
+
+Runner: container `takeout-pipeline` (`python -m takeout.pipeline`, restart on-failure ×5), stops before placement and notifies.
+Dashboard: container `takeout-dashboard`, `https://<NAS>:8765`, self-signed cert, password in `secrets/app.env` (sent once via ntfy).
+Host agent additions: `pkg.stop/start SynologyPhotos`, `photos.index` (only `/volume1/photo/Google Photos…`), `photos.status` (reads the index queue count). Previous agent saved as `takeout-agent.sh.bak-20261204`.
