@@ -45,6 +45,9 @@ Status: **plan, not yet built**. Written 2026-12-03 from your answers, three res
 | Duplicate types | (a) byte-identical, (b) same pixels with different metadata, (c) same image re-saved/resized/converted. Videos: exact only |
 | Duplicate action | Move to quarantine + review page; you approve deletion |
 | Dedupe order (2026-12-04) | **Before copying into `/photo`.** Prepared Takeout files are checked against the library and each other in `takeout-work/staging`; only keepers are copied into `Google Photos/YYYY/MM`. A NAS file that loses to a better Takeout copy moves to `takeout-work/quarantine` |
+| Google people names (2026-12-04) | **Map them onto Synology Photos People.** Google exports names per photo (no face positions), so after Synology's own face recognition has run on the import, each Synology face group gets the name that dominates Google's names on its photos (single-face/single-name photos weigh most). Existing Synology person with that name → merge; otherwise name the group (creates the person); several groups with one name → merge. Proposals appear on the review page ("approve all confident" + per-group choice), applied through Synology Photos' own API (`SYNO.FotoTeam.Browse.Person` set/merge, `synowebapi --exec … runner=nasuser`, tested read-only). Names are not written into the files |
+| Google trash (2026-12-04) | **Skipped** (7 files in `Trash`) |
+| "Failed Videos" folder | Imported (51 small videos Google couldn't process; none exist elsewhere) |
 | Look-alike matches (2026-12-04) | **Review side by side.** Only byte-identical and same-pixel duplicates are handled automatically; perceptual matches wait for your choice (test 0.7) |
 | Keeper order | **Resolution > existing NAS copy > more metadata > original format** |
 | Safety | **No backup exists** (confirmed). **Btrfs snapshots** before every step that changes files (Snapshot Replication app) |
