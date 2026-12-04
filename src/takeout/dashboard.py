@@ -15,6 +15,7 @@ import html
 import io
 import json
 import os
+import shutil
 import sqlite3
 import ssl
 import time
@@ -43,6 +44,18 @@ table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1p
 button{font:inherit;padding:6px 12px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}label{display:block;margin-top:6px}
 .pager a{margin-right:10px;color:var(--accent)}
+.banner{border-radius:10px;padding:14px;margin:0 0 16px;border:1px solid var(--line);border-left:6px solid var(--muted)}
+.banner b{display:block;font-size:16.5px;margin-bottom:2px}.banner.ok{border-left-color:var(--keep)}
+.banner.warn{border-left-color:#d4a017}.banner.bad{border-left-color:var(--drop)}.banner.you{border-left-color:var(--accent)}
+.stage{margin:0 0 14px}.stage .row{display:flex;justify-content:space-between;font-weight:600}
+.stage.todo{opacity:.55}.stage.done .pct{color:var(--keep)}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden;margin:5px 0 3px}
+.bar div{height:100%;background:var(--accent);border-radius:6px;transition:width .3s}.stage.done .bar div{background:var(--keep)}
+.stage.active .bar div{background:linear-gradient(90deg,var(--accent),#7aa6ff,var(--accent));background-size:200% 100%;animation:mv 2s linear infinite}
+@keyframes mv{to{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){.stage.active .bar div{animation:none}}
+.tag.hot{border-color:var(--drop);color:var(--drop)}
+pre.log{font-size:12px;white-space:pre-wrap;word-break:break-all;margin:0;max-height:260px;overflow:auto}
+h3{margin:0 0 10px;font-size:15px}
 """
 
 
@@ -52,9 +65,10 @@ def db() -> sqlite3.Connection:
     return c
 
 
-def page(title: str, body: str) -> bytes:
+def page(title: str, body: str, refresh: int | None = None) -> bytes:
+    meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)}</title><style>{CSS}</style></head><body><header><b>Takeout import</b>
+{meta}<title>{html.escape(title)}</title><style>{CSS}</style></head><body><header><b>Takeout import</b>
 <a href="/">Progress</a><a href="/review">Review look-alikes</a><a href="/auto">Automatic duplicates</a></header>
 <main>{body}</main></body></html>""".encode()
 
@@ -63,40 +77,180 @@ def _exists(c, name: str) -> bool:
     return bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone())
 
 
+STALL_MIN = 15          # no progress for this long while running -> amber
+DEAD_SEC = 180          # no heartbeat for this long -> the pipeline isn't running
+
+
+def _ago(t: float | None) -> str:
+    if not t:
+        return "never"
+    s = int(time.time() - t)
+    if s < 90:
+        return f"{s} s ago"
+    if s < 5400:
+        return f"{s // 60} min ago"
+    return f"{s / 3600:.1f} h ago"
+
+
+def _dur(sec: float | None) -> str:
+    if sec is None or sec < 0:
+        return "–"
+    m = int(sec // 60)
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def _q(c, sql: str, default=0):
+    try:
+        r = c.execute(sql).fetchone()
+        return r[0] if r and r[0] is not None else default
+    except sqlite3.Error:
+        return default
+
+
+def _disk_busy() -> dict[str, int]:
+    def ticks():
+        out = {}
+        for d in ("sda", "sdb", "sdc", "sdd"):
+            try:
+                out[d] = int(open(f"/sys/block/{d}/stat").read().split()[9])
+            except (OSError, IndexError, ValueError):
+                pass
+        return out
+    a = ticks()
+    time.sleep(1)
+    b = ticks()
+    return {d: min(100, (b[d] - a[d]) // 10) for d in a if d in b}
+
+
+def _bar(label: str, done: float, total: float, detail: str, state: str) -> str:
+    pct = 0 if not total else max(0, min(100, done * 100 / total))
+    return f"""<div class="stage {state}"><div class="row"><span>{html.escape(label)}</span>
+<span class="pct">{'✓' if state == 'done' else f'{pct:.0f}%' if state == 'active' else ''}</span></div>
+<div class="bar"><div style="width:{100 if state == 'done' else pct:.1f}%"></div></div>
+<div class="small">{detail}</div></div>"""
+
+
 def progress() -> bytes:
     c = db()
-    rows = []
+    st = {}
+    try:
+        st = json.loads((WORK / "state" / "pipeline-status.json").read_text())
+    except (OSError, ValueError):
+        pass
+    done_stages = {r[0] for r in c.execute("SELECT name FROM stage")} if _exists(c, "stage") else set()
+    now = time.time()
 
-    def count(sql: str) -> str:
-        try:
-            return f"{c.execute(sql).fetchone()[0]:,}"
-        except sqlite3.Error:
-            return "–"
-    planned = count("SELECT count(*) FROM item WHERE skip IS NULL")
-    rows.append(("Planned for import", planned))
-    for label, table, sql in [("Unzipped", "extracted", "SELECT count(*) FROM extracted"),
-                              ("Metadata read", "probe", "SELECT count(*) FROM probe WHERE src='item'"),
-                              ("Library files read", "probe", "SELECT count(*) FROM probe WHERE src='nas'"),
-                              ("Fingerprinted images", "phash", "SELECT count(*) FROM phash"),
-                              ("Metadata written", "meta", "SELECT count(*) FROM meta"),
-                              ("Placed in Google Photos", "placed", "SELECT count(*) FROM placed"),
-                              ("NAS duplicates in quarantine", "quarantined", "SELECT count(*) FROM quarantined")]:
-        rows.append((label, count(sql) if _exists(c, table) else "not started"))
+    # ----- overall health -------------------------------------------------------------------
+    alive = st and now - st.get("updated", 0) < DEAD_SEC
+    stalled_for = now - st.get("progress_changed", now) if st else 0
+    placed = _q(c, "SELECT count(*) FROM placed") if _exists(c, "placed") else 0
+    pending = _q(c, "SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='pending'") if _exists(c, "dup_group") else 0
+    if st.get("state") == "error" or (not alive and st.get("error")):
+        level, head = "bad", f"Stopped with an error ({_ago(st.get('error_time'))}). It retries automatically up to 5 times."
+        sub = html.escape(st.get("error") or "")
+    elif st and not alive:
+        level, head = "bad", f"The import isn't running (last sign of life {_ago(st.get('updated'))})."
+        sub = "If this lasts, the container stopped; it has to be started again."
+    elif st.get("state") == "waiting_for_you":
+        level = "you"
+        head = "Waiting for you: review the duplicates, then approve copying into Synology Photos."
+        sub = f"{pending:,} look-alike groups to check." if pending else "No look-alikes need checking."
+    elif stalled_for > STALL_MIN * 60:
+        level, head = "warn", f"Running, but no progress for {int(stalled_for // 60)} min."
+        sub = "Large files or a busy disk can do this briefly; if it keeps growing something is stuck."
+    else:
+        names = {"plan": "planning", "extract": "unzipping", "probe": "reading metadata", "phash": "fingerprinting images",
+                 "dedupe": "finding duplicates", "metadata": "writing metadata"}
+        level = "ok"
+        head = f"Working: {names.get(st.get('stage'), st.get('stage') or 'starting')}"
+        sub = f"Last progress {_ago(st.get('progress_changed'))} · heartbeat {_ago(st.get('updated'))}"
+    prev = ""
+    if st.get("previous_error") and level == "ok":
+        prev = f'<div class="small">Recovered from an error {_ago(st.get("previous_error_time"))}: {html.escape(st["previous_error"])}</div>'
+    banner = f'<div class="banner {level}"><b>{head}</b><div>{sub}</div>{prev}</div>'
+
+    # ----- stage bars -------------------------------------------------------------------------
+    cur = st.get("stage")
+
+    def state_of(name):
+        return "done" if name in done_stages else "active" if name == cur else "todo"
+
+    bars = []
+    tot_b = _q(c, "SELECT sum(size) FROM item WHERE skip IS NULL")
+    n_items = _q(c, "SELECT count(*) FROM item WHERE skip IS NULL")
+    if _exists(c, "extracted"):
+        done_b = _q(c, "SELECT sum(i.size) FROM extracted e JOIN item i ON i.id=e.item_id")
+        n_ex = _q(c, "SELECT count(*) FROM extracted")
+        recent = _q(c, f"SELECT sum(i.size) FROM extracted e JOIN item i ON i.id=e.item_id WHERE e.t > {now - 900}")
+        rate = recent / 900 if recent else 0
+        eta = (tot_b - done_b) / rate if rate else None
+        det = f"{done_b / 1e9:,.0f} of {tot_b / 1e9:,.0f} GB · {n_ex:,} of {n_items:,} files"
+        if state_of("extract") == "active":
+            det += f" · {rate / 1e6:.0f} MB/s · about {_dur(eta)} left"
+        bars.append(_bar("1. Unzip", done_b, tot_b, det, state_of("extract")))
+    else:
+        bars.append(_bar("1. Unzip", 0, 1, "not started", "todo"))
+    n_ex = _q(c, "SELECT count(*) FROM extracted") if _exists(c, "extracted") else 0
+    n_nas = _q(c, "SELECT count(*) FROM nasfile") if _exists(c, "nasfile") else 0
+    n_pr = _q(c, "SELECT count(*) FROM probe") if _exists(c, "probe") else 0
+    bars.append(_bar("2. Read metadata", n_pr, n_ex + n_nas,
+                     f"{n_pr:,} of {n_ex + n_nas:,} files (Takeout + your library)" if n_nas else "after unzipping",
+                     state_of("probe")))
+    n_img = _q(c, "SELECT count(*) FROM extracted e JOIN item i ON i.id=e.item_id WHERE i.kind IN ('image','other') "
+                  "AND e.ext NOT IN ('mp4','mov')") if _exists(c, "extracted") else 0
+    n_nimg = _q(c, "SELECT count(*) FROM nasfile WHERE kind='image'") if _exists(c, "nasfile") else 0
+    n_ph = _q(c, "SELECT count(*) FROM phash") if _exists(c, "phash") else 0
+    bars.append(_bar("3. Fingerprint images", n_ph, n_img + n_nimg,
+                     f"{n_ph:,} of {n_img + n_nimg:,} images" if n_ph or state_of("phash") != "todo" else "after reading metadata",
+                     state_of("phash")))
+    bars.append(_bar("4. Find duplicates", 1 if "dedupe" in done_stages else 0, 1,
+                     "done" if "dedupe" in done_stages else "running" if cur == "dedupe" else "after fingerprinting",
+                     state_of("dedupe")))
+    n_meta_t = _q(c, "SELECT count(*) FROM decision WHERE src='item' AND action IN ('place','review')") if _exists(c, "decision") else 0
+    n_meta = _q(c, "SELECT count(*) FROM meta") if _exists(c, "meta") else 0
+    bars.append(_bar("5. Write metadata", n_meta, n_meta_t,
+                     f"{n_meta:,} of {n_meta_t:,} files" if n_meta_t else "after finding duplicates", state_of("metadata")))
+    n_place_t = _q(c, "SELECT count(*) FROM decision WHERE src='item' AND action='place'") if _exists(c, "decision") else 0
+    bars.append(_bar("6. Copy into Synology Photos", placed, n_place_t or 1,
+                     f"{placed:,} of {n_place_t:,} files" if placed else "waits for your OK",
+                     "done" if n_place_t and placed >= n_place_t else "active" if placed else "todo"))
+
+    # ----- duplicates summary -----------------------------------------------------------------
     dec = ""
-    if _exists(c, "decision"):
+    if _exists(c, "decision") and "dedupe" in done_stages:
         d = {f"{r[0]}:{r[1]}": r[2] for r in c.execute("SELECT src, action, count(*) FROM decision GROUP BY 1,2")}
         g = {r[0]: r[1] for r in c.execute("SELECT type, count(*) FROM dup_group GROUP BY 1")}
-        pend = c.execute("SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='pending'").fetchone()[0]
         dec = f"""<div class="card"><h3>Duplicates</h3><table>
-<tr><td>Exact copies (automatic)</td><td>{g.get('exact', 0):,} groups</td></tr>
-<tr><td>Same pixels, different metadata (automatic)</td><td>{g.get('same_pixels', 0):,} groups</td></tr>
-<tr><td>Live Photo motion already on the NAS (automatic)</td><td>{g.get('live_motion', 0):,}</td></tr>
-<tr><td>Look-alikes waiting for you</td><td><a href="/review">{pend:,} groups</a></td></tr>
-<tr><td>Takeout files to place / dropped as duplicates / waiting</td><td>{d.get('item:place', 0):,} / {d.get('item:drop', 0):,} / {d.get('item:review', 0):,}</td></tr>
-<tr><td>NAS files to quarantine</td><td>{d.get('nas:quarantine', 0):,}</td></tr></table></div>"""
-    t = "".join(f"<tr><td>{html.escape(a)}</td><td>{b}</td></tr>" for a, b in rows)
-    return page("Takeout import", f'<div class="card"><h3>Stages</h3><table>{t}</table></div>{dec}'
-                f'<p class="small">Updated {time.strftime("%Y-%m-%d %H:%M:%S")}</p>')
+<tr><td>New from Google</td><td>{d.get('item:place', 0):,}</td></tr>
+<tr><td>Already on your NAS (skipped)</td><td>{d.get('item:drop', 0):,}</td></tr>
+<tr><td>Your NAS files to quarantine</td><td>{d.get('nas:quarantine', 0):,}</td></tr>
+<tr><td>Look-alikes waiting for you</td><td><a href="/review">{pending:,} groups</a></td></tr>
+<tr><td>Groups: exact / same pixels / Live motion</td><td>{g.get('exact', 0):,} / {g.get('same_pixels', 0):,} / {g.get('live_motion', 0):,}</td></tr>
+</table></div>"""
+
+    # ----- machine ----------------------------------------------------------------------------
+    busy = _disk_busy()
+    du = shutil.disk_usage(str(WORK))
+    disks = " ".join(f'<span class="tag {"hot" if v >= 90 else ""}">{k} {v}%</span>' for k, v in busy.items())
+    machine = (f'<div class="card"><h3>NAS</h3><div>Disks busy: {disks}</div>'
+               f'<div class="small">A disk at 90–100% is the bottleneck (on this NAS usually the SMR drive). '
+               f'Free space: {du.free / 1e12:.2f} TB</div></div>')
+
+    # ----- log --------------------------------------------------------------------------------
+    lines = []
+    try:
+        with open(WORK / "state" / "pipeline.log", "rb") as f:
+            f.seek(max(0, os.path.getsize(f.name) - 8000))
+            lines = f.read().decode("utf-8", "replace").splitlines()[-12:]
+    except OSError:
+        pass
+    logbox = ('<div class="card"><h3>Recent activity</h3><pre class="log">' +
+              html.escape("\n".join(l[11:] if len(l) > 11 else l for l in lines) or "no log yet") + "</pre></div>")
+
+    body = (banner + f'<div class="card">{"".join(bars)}</div>' + dec + machine + logbox +
+            f'<p class="small">Updated {time.strftime("%H:%M:%S")} · refreshes every 30 s · '
+            f'started {_ago(st.get("started"))}</p>')
+    return page("Takeout import", body, refresh=30)
 
 
 def _member_info(c, src: str, ref: int) -> dict:
