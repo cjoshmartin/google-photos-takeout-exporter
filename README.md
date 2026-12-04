@@ -1,6 +1,13 @@
-# Google Takeout → Synology Photos importer
+# Google Photos Takeout Exporter
 
-Move a whole Google Photos library onto a Synology NAS: download the Takeout export, unzip it on the
+**Data export for Google Photos via Google Takeout**, into your own storage (a Synology NAS with
+Synology Photos today).
+
+Google Photos has no "download everything" button; the supported way to get a full copy of your
+library is a **Google Takeout** export, which arrives as many large zip files plus JSON metadata
+files that most photo apps can't read. This project turns that export into a normal photo library.
+
+Move a whole Google Photos library onto a Synology NAS: download the Google Takeout export, unzip it on the
 NAS, write Google's dates/GPS/descriptions into the files, remove duplicates against what's already on
 the NAS, and place everything where Synology Photos shows it. The run is unattended; you're only asked
 to sign in to Google and to approve anything that would change or remove existing files.
