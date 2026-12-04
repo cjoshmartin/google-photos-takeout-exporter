@@ -15,7 +15,7 @@ log() { echo "$(date '+%Y-%m-%dT%H:%M:%S') $*" >> "$LOG"; }
 jget() { sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" | head -1; }
 
 ALLOWED_SHARES="photo homes takeout-work"
-ALLOWED_PKGS="SynologyDrive CloudSync"
+ALLOWED_PKGS="SynologyDrive CloudSync SynologyPhotos"
 
 in_list() { for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
 
@@ -39,6 +39,18 @@ handle() {
     pkg.status)
       p=$(jget "$f" package); in_list "$p" "$ALLOWED_PKGS" || { echo "error: package not allowed"; return; }
       synopkg status "$p" 2>/dev/null | sed -n 's/.*"status":"\([a-z]*\)".*/ok \1/p' ;;
+    photos.index)
+      # index ONLY the import folder (Synology Photos' own tool; Phase 0 test 0.9)
+      p=$(jget "$f" path)
+      case "$p" in "/volume1/photo/Google Photos"|"/volume1/photo/Google Photos/"*) ;; *) echo "error: path not allowed"; return;; esac
+      [ -d "$p" ] || { echo "error: no such folder"; return; }
+      /var/packages/SynologyPhotos/target/usr/bin/synofoto-bin-index-tool -t basic -i "$p" >/dev/null 2>&1 \
+        && echo ok || echo "error: index tool failed" ;;
+    photos.status)
+      # read-only: files still waiting in Synology Photos' index queue (synofoto-bin-check-index-status
+      # proved unreliable: it sometimes prints nothing)
+      q=$(sudo -u postgres psql synofoto -At -c "SELECT count(*) FROM index_queue" 2>/dev/null)
+      [ -n "$q" ] && echo "ok queue=$q" || echo "error: cannot read index queue" ;;
     ping) echo "ok pong" ;;
     *) echo "error: action not allowed: $a" ;;
   esac
