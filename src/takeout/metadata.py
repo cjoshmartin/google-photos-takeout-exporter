@@ -200,13 +200,21 @@ def run() -> dict:
         return (r["id"], local, tzname, source, json.dumps([a.split("=")[0] for a in args]), err, time.time())
 
     try:
+        buf: list = []
+
+        def flush():
+            # one short transaction per 200 rows: one disk sync instead of 200, and the write lock is held
+            # for milliseconds, never while exiftool works (the dashboard needs it to save review choices)
+            if buf:
+                c.execute("BEGIN")
+                c.executemany("INSERT OR REPLACE INTO meta VALUES (?,?,?,?,?,?,?)", buf)
+                c.execute("COMMIT")
+                buf.clear()
         with ThreadPoolExecutor(4) as ex:
-            c.execute("BEGIN")
             for i, row in enumerate(ex.map(work, enumerate(rows))):
-                c.execute("INSERT OR REPLACE INTO meta VALUES (?,?,?,?,?,?,?)", row)
-                if i % 200 == 199:                # one commit (disk sync) per 200 rows, not per row
-                    c.execute("COMMIT")
-                    c.execute("BEGIN")
+                buf.append(row)
+                if len(buf) >= 200:
+                    flush()
                 if row[5]:
                     stats["errors"] += 1
                 elif "not_writable" in row[3]:
@@ -217,10 +225,8 @@ def run() -> dict:
                     stats["written"] += 1
                 if i % 2000 == 1999:
                     log.info("%d / %d (%.1f files/s)", i + 1, len(rows), (i + 1) / (time.time() - t0))
-            c.execute("COMMIT")
     finally:
-        if c.in_transaction:
-            c.execute("COMMIT")                   # keep what finished if a file failed
+        flush()                                   # keep what finished if a file failed
         for t in tools:
             t.close()
     return stats

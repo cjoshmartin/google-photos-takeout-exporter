@@ -5,6 +5,8 @@ Pages
   /review      look-alike groups (you decide; nothing moves until you do); ?show=decided to change one
   /auto        automatic duplicate groups (exact / same pixels / Live Photo motion), for inspection
   /thumb/...   small JPEG thumbnails, cached in takeout-work/thumbs
+Sign-in: a login page sets a signed cookie (30 days, renewed while you use it); changing
+DASHBOARD_PASSWORD signs every device out. Scripts may still send HTTP Basic auth.
 Decisions are stored in `review_choice` (survives re-running dedupe) and applied to `decision` at once.
 Forms name a group by its members (dup_group.note), not its number: numbers change when dedupe runs again,
 so an old page can never apply a choice to a different group.
@@ -12,6 +14,7 @@ so an old page can never apply a choice to a different group.
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import html
 import io
@@ -30,6 +33,8 @@ DB = WORK / "state" / "import.db"
 THUMBS = WORK / "thumbs"
 PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 PER_PAGE = 20
+SESSION_DAYS = 30
+COOKIE = "takeout_session"
 STAGING = WORK / "staging"
 
 CSS = """
@@ -58,6 +63,14 @@ button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}la
 .tag.hot{border-color:var(--drop);color:var(--drop)}
 pre.log{font-size:12px;white-space:pre-wrap;word-break:break-all;margin:0;max-height:260px;overflow:auto}
 h3{margin:0 0 10px;font-size:15px}
+header a{padding:4px 2px;border-bottom:2px solid transparent}header a.active{color:var(--fg);font-weight:650;border-bottom-color:var(--accent)}
+header form{margin:0 0 0 auto}header button.link{border:0;background:none;color:var(--muted);padding:4px 2px}
+.pager a.active{color:var(--fg);font-weight:650;text-decoration:underline;text-underline-offset:4px}
+.notice{border-radius:8px;padding:10px 12px;margin:0 0 14px;border:1px solid var(--line);border-left:5px solid var(--keep)}
+.notice.err{border-left-color:var(--drop)}
+.login{max-width:360px;margin:12vh auto 0}.login input[type=password]{width:100%;font:inherit;padding:9px 10px;margin:6px 0 12px;
+border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--fg)}.login button{width:100%;padding:9px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 """
 
 
@@ -67,12 +80,79 @@ def db() -> sqlite3.Connection:
     return c
 
 
-def page(title: str, body: str, refresh: int | None = None) -> bytes:
+NAV = [("/", "Progress"), ("/review", "Review look-alikes"), ("/auto", "Automatic duplicates")]
+
+
+def _link(href: str, label: str, active: bool) -> str:
+    return (f'<a href="{href}" class="active" aria-current="page">{label}</a>' if active
+            else f'<a href="{href}">{label}</a>')
+
+
+def page(title: str, body: str, refresh: int | None = None, active: str | None = None, nav: bool = True) -> bytes:
+    """active: the header link of the page being shown ('/', '/review', '/auto')."""
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
+    links = "".join(_link(h, label, h == active) for h, label in NAV)
+    header = (f'<header><b>Takeout import</b>{links}<form method="post" action="/logout">'
+              f'<button class="link">Sign out</button></form></header>' if nav else "")
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{meta}<title>{html.escape(title)}</title><style>{CSS}</style></head><body><header><b>Takeout import</b>
-<a href="/">Progress</a><a href="/review">Review look-alikes</a><a href="/auto">Automatic duplicates</a></header>
+{meta}<title>{html.escape(title)}</title><style>{CSS}</style></head><body>{header}
 <main>{body}</main></body></html>""".encode()
+
+
+def _notice(q: dict) -> str:
+    """A message carried in the URL after a redirect (?notice=...&level=ok|err)."""
+    msg = q.get("notice", [""])[0][:600]
+    if not msg:
+        return ""
+    lvl = "err" if q.get("level", [""])[0] == "err" else ""
+    return f'<div class="notice {lvl}" role="status">{html.escape(msg)}</div>'
+
+
+# ----- sign-in ------------------------------------------------------------------------------------------
+_KEY: bytes | None = None
+_FAILS: dict[str, list[float]] = {}
+
+
+def _session_key() -> bytes:
+    """Random key kept in state/ (survives restarts), mixed with the password so changing it signs all out."""
+    global _KEY
+    if _KEY is None:
+        p = WORK / "state" / "dash-session.key"
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(os.urandom(32))
+        except FileExistsError:
+            pass
+        _KEY = hmac.new(p.read_bytes(), PASSWORD.encode(), hashlib.sha256).digest()
+    return _KEY
+
+
+def _token(exp: int) -> str:
+    return f"{exp}.{hmac.new(_session_key(), str(exp).encode(), hashlib.sha256).hexdigest()}"
+
+
+def _token_exp(tok: str) -> int | None:
+    """Expiry of a valid, unexpired token, else None."""
+    try:
+        exp = int(tok.split(".", 1)[0])
+    except ValueError:
+        return None
+    return exp if exp > time.time() and hmac.compare_digest(tok, _token(exp)) else None
+
+
+def _safe_next(n: str) -> str:
+    return n if n.startswith("/") and not n.startswith("//") and not n.startswith("/login") else "/"
+
+
+def login_page(next_: str, error: str = "") -> bytes:
+    err = f'<div class="notice err" role="alert">{html.escape(error)}</div>' if error else ""
+    return page("Sign in", f"""<div class="login card"><h3>Takeout import</h3>{err}
+<form method="post" action="/login"><input type="hidden" name="next" value="{html.escape(next_)}">
+<input class="vh" type="text" name="username" value="takeout" autocomplete="username" tabindex="-1" aria-hidden="true">
+<label for="pw">Dashboard password</label><input id="pw" type="password" name="password" autocomplete="current-password"
+autofocus required><button class="primary">Sign in</button></form>
+<p class="small">You stay signed in on this device for {SESSION_DAYS} days.</p></div>""", nav=False)
 
 
 def _exists(c, name: str) -> bool:
@@ -256,7 +336,7 @@ def progress() -> bytes:
     body = (banner + f'<div class="card">{"".join(bars)}</div>' + dec + machine + logbox +
             f'<p class="small">Updated {time.strftime("%H:%M:%S")} · refreshes every 30 s · '
             f'started {_ago(st.get("started"))}</p>')
-    return page("Takeout import", body, refresh=30)
+    return page("Takeout import", body, refresh=30, active="/")
 
 
 def _member_info(c, src: str, ref: int) -> dict:
@@ -313,15 +393,15 @@ def _group_html(c, g, mode) -> str:
 def review(q: dict) -> bytes:
     c = db()
     if not _exists(c, "dup_group"):
-        return page("Review", "<p>Duplicate search hasn't run yet.</p>")
+        return page("Review", "<p>Duplicate search hasn't run yet.</p>", active="/review")
     n = int(q.get("page", ["1"])[0])
     show = "decided" if q.get("show", [""])[0] == "decided" else "pending"
     total = c.execute("SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='pending'").fetchone()[0]
     n_dec = c.execute("SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='decided'").fetchone()[0]
     gs = c.execute("SELECT * FROM dup_group WHERE type='lookalike' AND status=? ORDER BY id LIMIT ? OFFSET ?",
                    (show, PER_PAGE, (n - 1) * PER_PAGE)).fetchall()
-    tabs = (f'<p class="pager"><a href="/review">Waiting: {total:,}</a>'
-            f'<a href="/review?show=decided">Decided: {n_dec:,} (change)</a></p>')
+    tabs = (f'<p class="pager">{_link("/review", f"Waiting: {total:,}", show == "pending")}'
+            f'{_link("/review?show=decided", f"Decided: {n_dec:,} (change)", show == "decided")}</p>') + _notice(q)
     if show == "decided":
         head = tabs + ("<p>Groups you've decided. <b>Undo</b> puts a group back on the waiting list; that works until "
                        "its files have been copied into Synology Photos.</p>")
@@ -341,19 +421,19 @@ def review(q: dict) -> bytes:
     base = "/review?show=decided&" if show == "decided" else "/review?"
     pager = f'<p class="pager">{"" if n <= 1 else f"<a href={base}page={n - 1}>← previous</a>"}' \
             f'{"" if n * PER_PAGE >= count else f"<a href={base}page={n + 1}>next →</a>"}</p>'
-    return page("Review look-alikes", head + body + pager)
+    return page("Review look-alikes", head + body + pager, active="/review")
 
 
 def auto(q: dict) -> bytes:
     c = db()
     if not _exists(c, "dup_group"):
-        return page("Automatic duplicates", "<p>Duplicate search hasn't run yet.</p>")
+        return page("Automatic duplicates", "<p>Duplicate search hasn't run yet.</p>", active="/auto")
     t = q.get("type", ["exact"])[0]
     n = int(q.get("page", ["1"])[0])
     gs = c.execute("SELECT * FROM dup_group WHERE type=? ORDER BY id LIMIT ? OFFSET ?", (t, PER_PAGE, (n - 1) * PER_PAGE)).fetchall()
-    tabs = " ".join(f'<a href="/auto?type={x}">{x.replace("_", " ")}</a>' for x in ("exact", "same_pixels", "live_motion", "lookalike"))
+    tabs = " ".join(_link(f"/auto?type={x}", x.replace("_", " "), x == t) for x in ("exact", "same_pixels", "live_motion", "lookalike"))
     return page("Automatic duplicates", f"<p class='pager'>{tabs}</p>" + "".join(_group_html(c, g, False) for g in gs)
-                + f'<p class="pager"><a href="/auto?type={t}&page={n + 1}">next →</a></p>')
+                + f'<p class="pager"><a href="/auto?type={t}&page={n + 1}">next →</a></p>', active="/auto")
 
 
 class Refused(Exception):
@@ -453,33 +533,85 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):            # requests are not logged (paths contain file names)
         pass
 
-    def _auth(self) -> bool:
+    # --- auth ---------------------------------------------------------------------------------------
+    def _cookie(self) -> str:
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE:
+                return v
+        return ""
+
+    def _authed(self) -> bool:
+        """Session cookie (browsers) or HTTP Basic (scripts). Renews a cookie older than a day."""
+        self._set_cookie = None
+        exp = _token_exp(self._cookie())
+        if exp:
+            if exp - time.time() < (SESSION_DAYS - 1) * 86400:
+                self._set_cookie = self._cookie_header(_token(int(time.time()) + SESSION_DAYS * 86400), SESSION_DAYS * 86400)
+            return True
         a = self.headers.get("Authorization", "")
         if a.startswith("Basic "):
             try:
                 _, pw = base64.b64decode(a[6:]).decode().split(":", 1)
-                if PASSWORD and hmac.compare_digest(pw, PASSWORD):
-                    return True
+                return bool(PASSWORD) and hmac.compare_digest(pw.encode(), PASSWORD.encode())
             except Exception:
-                pass
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="takeout"')
-        self.end_headers()
+                return False
         return False
 
+    @staticmethod
+    def _cookie_header(value: str, max_age: int) -> str:
+        return f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Lax"
+
+    def _same_origin(self) -> bool:
+        """POSTs must come from this dashboard's own pages (with SameSite=Lax this blocks cross-site forms)."""
+        origin = self.headers.get("Origin")
+        if not origin or origin == "null":
+            return origin is None
+        return urllib.parse.urlparse(origin).netloc == self.headers.get("Host", "")
+
+    def _ip(self) -> str:
+        return self.client_address[0]
+
+    # --- responses ----------------------------------------------------------------------------------
     def _send(self, body: bytes, ctype: str = "text/html; charset=utf-8", code: int = 200):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store" if ctype.startswith("text") else "max-age=86400")
+        self.send_header("Cache-Control", "no-store" if ctype.startswith("text") else "private, max-age=86400")
+        if getattr(self, "_set_cookie", None):
+            self.send_header("Set-Cookie", self._set_cookie)
         self.end_headers()
         self.wfile.write(body)
 
+    def _redirect(self, location: str, cookie: str | None = None):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        if cookie or getattr(self, "_set_cookie", None):
+            self.send_header("Set-Cookie", cookie or self._set_cookie)
+        self.end_headers()
+
+    def _back(self, **params) -> str:
+        """The page the form was on (same host only), without an old notice, plus params."""
+        ref = urllib.parse.urlparse(self.headers.get("Referer") or "")
+        path = ref.path if ref.netloc in ("", self.headers.get("Host", "")) and ref.path.startswith("/") else "/review"
+        if path in ("/decide", "/login", "/logout"):
+            path = "/review"
+        q = [(k, v) for k, v in urllib.parse.parse_qsl(ref.query) if k not in ("notice", "level")]
+        q += [(k, v) for k, v in params.items() if v]
+        return path + ("?" + urllib.parse.urlencode(q) if q else "")
+
+    # --- routes -------------------------------------------------------------------------------------
     def do_GET(self):
-        if not self._auth():
-            return
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
+        if u.path == "/login":
+            nxt = _safe_next(q.get("next", ["/"])[0])
+            return self._redirect(nxt) if self._authed() else self._send(login_page(nxt))
+        if not self._authed():
+            if u.path.startswith(("/thumb/", "/full/")):
+                return self._send(b"sign in first", "text/plain", 401)
+            return self._redirect("/login?" + urllib.parse.urlencode({"next": self.path}))
         try:
             if u.path == "/":
                 return self._send(progress())
@@ -487,6 +619,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(review(q))
             if u.path == "/auto":
                 return self._send(auto(q))
+            if u.path in ("/decide", "/logout"):           # form targets: a reload or reopened tab lands here
+                return self._redirect("/review" if u.path == "/decide" else "/")
             if u.path.startswith("/thumb/"):
                 b = thumb(u.path[7:])
                 return self._send(b, "image/jpeg") if b else self._send(b"", "text/plain", 404)
@@ -496,20 +630,28 @@ class H(BaseHTTPRequestHandler):
                 if p.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
                     return self._send(Path(p).read_bytes(), "image/jpeg")
                 return self._send(thumb(u.path[6:]) or b"", "image/jpeg")
-            self._send(b"not found", "text/plain", 404)
+            self._send(page("Not found", '<p>There\'s no page here. <a href="/">Go to Progress</a></p>'), code=404)
         except Exception as e:  # noqa: BLE001
             self._send(page("Error", f"<pre>{html.escape(repr(e))}</pre>"), code=500)
 
     def do_POST(self):
-        if not self._auth():
-            return
-        n = int(self.headers.get("Content-Length", "0"))
-        f = urllib.parse.parse_qs(self.rfile.read(n).decode())
+        u = urllib.parse.urlparse(self.path)
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        f = urllib.parse.parse_qs(self.rfile.read(min(n, 1_000_000)).decode(errors="replace"))
+        if not self._same_origin():
+            return self._send(b"cross-site request refused", "text/plain", 403)
+        if u.path == "/login":
+            return self._login(f)
+        if u.path == "/logout":
+            return self._redirect("/login", cookie=self._cookie_header("", 0))
+        if not self._authed():
+            return self._redirect("/login?" + urllib.parse.urlencode({"next": self._back()}))
+        if u.path != "/decide":
+            return self._redirect("/")
         c = db()
         op = f.get("op", [""])[0]
         keys = f.get("key", [])
-        back = self.headers.get("Referer") or "/review"
-        errors = []
+        errors: list[str] = []
         try:
             if not keys:
                 errors.append("Nothing was sent. Reload the page.")
@@ -522,16 +664,31 @@ class H(BaseHTTPRequestHandler):
             elif op == "undo":
                 errors = apply_choices(c, [(keys[0], None)], undo=True)
         except sqlite3.Error as e:
-            errors.append(f"The database is busy (the duplicate search may be running): {html.escape(str(e))}. "
+            errors.append(f"The database is busy (the duplicate search may be running): {e}. "
                           "Try again in a few minutes; nothing was changed.")
         if errors:
-            uniq = list(dict.fromkeys(errors))
+            uniq = list(dict.fromkeys(e.replace("<b>", "").replace("</b>", "") for e in errors))
             more = f" ({len(errors)} groups)" if len(errors) > 1 else ""
-            return self._send(page("Review", f"<p>{'</p><p>'.join(uniq)}{more}</p><p><a href='{html.escape(back)}'>Back</a></p>"),
-                              code=409)
-        self.send_response(303)
-        self.send_header("Location", back)
-        self.end_headers()
+            return self._redirect(self._back(notice=" ".join(uniq) + more, level="err"))
+        done = len(keys) if op == "accept_page" else 1
+        msg = ("Put back on the waiting list." if op == "undo"
+               else f"Saved {done} group{'s' if done != 1 else ''}.")
+        self._redirect(self._back(notice=msg, level="ok"))
+
+    def _login(self, f: dict):
+        nxt = _safe_next(f.get("next", ["/"])[0])
+        ip, now = self._ip(), time.time()
+        recent = [t for t in _FAILS.get(ip, []) if now - t < 900]
+        if len(recent) >= 10:
+            return self._send(login_page(nxt, "Too many wrong passwords. Try again in 15 minutes."), code=429)
+        pw = f.get("password", [""])[0]
+        if PASSWORD and hmac.compare_digest(pw.encode(), PASSWORD.encode()):
+            _FAILS.pop(ip, None)
+            return self._redirect(nxt, cookie=self._cookie_header(_token(int(now) + SESSION_DAYS * 86400),
+                                                                  SESSION_DAYS * 86400))
+        _FAILS[ip] = recent + [now]
+        time.sleep(1)                                         # slows guessing
+        return self._send(login_page(nxt, "That password isn't right."), code=401)
 
 
 def main() -> None:

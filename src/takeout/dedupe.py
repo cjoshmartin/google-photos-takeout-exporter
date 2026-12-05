@@ -154,17 +154,23 @@ def ensure_nas_hashes(c, F: dict) -> None:
     todo = [(k[1], f["path"]) for k, f in F.items() if k[0] == "nas" and not f["xxh3"] and sizes[f["size"]] > 1]
     log.info("hashing %d NAS files whose size matches another file", len(todo))
     t0 = time.time()
+    buf: list = []
+
+    def flush():                                  # short transactions: never hold the lock while hashing
+        if buf:
+            c.execute("BEGIN")
+            c.executemany("INSERT OR REPLACE INTO nashash VALUES (?,?)", buf)
+            c.execute("COMMIT")
+            buf.clear()
     with ThreadPoolExecutor(2) as ex:
-        c.execute("BEGIN")
         for i, (ref, h) in enumerate(zip([t[0] for t in todo], ex.map(lambda t: _xxh(t[1]), todo))):
-            c.execute("INSERT OR REPLACE INTO nashash VALUES (?,?)", (ref, h))
+            buf.append((ref, h))
             F[("nas", ref)]["xxh3"] = h
-            if i % 200 == 199:                    # one commit (disk sync) per 200 rows, not per row
-                c.execute("COMMIT")
-                c.execute("BEGIN")
+            if len(buf) >= 200:
+                flush()
             if i % 2000 == 1999:
                 log.info("  %d / %d (%.0f files/s)", i + 1, len(todo), (i + 1) / (time.time() - t0))
-        c.execute("COMMIT")
+        flush()
 
 
 def ensure_idh(c, F: dict, keys: set) -> None:
