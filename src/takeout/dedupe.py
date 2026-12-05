@@ -43,7 +43,9 @@ DROP TABLE IF EXISTS dup_member;
 DROP TABLE IF EXISTS decision;
 CREATE TABLE dup_group (id INTEGER PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL, note TEXT);
 CREATE TABLE dup_member (group_id INTEGER NOT NULL, src TEXT NOT NULL, ref INTEGER NOT NULL,
-                         keeper INTEGER NOT NULL, why TEXT, PRIMARY KEY (group_id, src, ref));
+                         keeper INTEGER NOT NULL, why TEXT,
+                         suggested INTEGER,          -- the program's pick (keeper is the current choice)
+                         PRIMARY KEY (group_id, src, ref));
 CREATE TABLE decision (src TEXT NOT NULL, ref INTEGER NOT NULL, action TEXT NOT NULL, group_id INTEGER,
                        PRIMARY KEY (src, ref));
 """
@@ -273,7 +275,7 @@ def run() -> dict:
         c.execute("INSERT INTO dup_group VALUES (?,?,?,NULL)", (gid, gtype[r], "auto"))
         for k in ks:
             keep = int(k == win)
-            c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?)",
+            c.execute("INSERT INTO dup_member (group_id, src, ref, keeper, why) VALUES (?,?,?,?,?)",
                       (gid, k[0], k[1], keep, None if keep else why(k, F[k], win, F[win])))
             if not keep:
                 action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
@@ -298,11 +300,12 @@ def run() -> dict:
             if cid and nas_cid.get(cid):
                 gid += 1
                 c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "live_motion", "auto", F[v]["name"]))
-                c.execute("INSERT INTO dup_member VALUES (?,?,?,1,NULL)", (gid, *nas_cid[cid][0]))
-                c.execute("INSERT INTO dup_member VALUES (?,?,?,0,?)",
+                c.execute("INSERT INTO dup_member (group_id, src, ref, keeper, why) VALUES (?,?,?,1,NULL)", (gid, *nas_cid[cid][0]))
+                c.execute("INSERT INTO dup_member (group_id, src, ref, keeper, why) VALUES (?,?,?,0,?)",
                           (gid, *v, "motion part of a Live Photo the NAS already has"))
                 action[v] = ("drop", gid)
 
+    c.execute("UPDATE dup_member SET suggested=keeper")      # automatic groups: the pick is the choice
     log.info("looking for look-alikes")
     # 5. look-alikes (review only)
     imgs = [(k, f) for k, f in F.items() if f["kind"] == "image" and f.get("h64") and k not in action]
@@ -343,8 +346,8 @@ def run() -> dict:
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "decided" if chosen else "pending", key))
         for k in ks:
             keep = int(k == ks[0]) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen)
-            c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?)",
-                      (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]])))
+            c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
+                      (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]), int(k == ks[0])))
             if chosen is None:
                 action[k] = ("review", gid)
             elif not keep:
@@ -357,12 +360,103 @@ def run() -> dict:
         a, g = action.get(k, ("place" if k[0] == "item" else "keep", None))
         rows.append((k[0], k[1], a, g))
     c.executemany("INSERT INTO decision VALUES (?,?,?,?)", rows)
+    live = follow_live_pairs(c)
+    log.info("Live Photo videos following their still: %s", live)
     c.execute("COMMIT")                         # opened before step 3
     out = {f"{s}:{a}": n for s, a, n in c.execute("SELECT src, action, count(*) FROM decision GROUP BY 1, 2")}
     out.update({f"groups:{t}": n for t, n in c.execute("SELECT type, count(*) FROM dup_group GROUP BY 1")})
     out["lookalike_pending"] = pending
     out["degenerate_buckets_skipped"] = big
+    out.update({f"live_video:{k}": v for k, v in live.items()})
     return out
+
+
+# --- Live Photos: the video half follows the decision about its still ------------------------------------
+# Only stills are compared (look-alikes are images), so without this a Live Photo's video would be placed
+# on its own (a stray 2-3 s clip) when you set its still aside, or before you've decided about the still.
+# A video is only changed when it isn't in a duplicate group of its own (group_id NULL) or when an earlier
+# run of this function set it (group_id = its still's group), so re-running it, e.g. after you change a
+# choice, recomputes everything from the stills.
+
+def _stem(path: str) -> str:
+    d, _, name = path.rpartition("/")
+    return f"{d}/{name.rsplit('.', 1)[0]}".lower()
+
+
+def nas_live_videos(c) -> dict[int, list[int]]:
+    """NAS still id -> ids of videos with the same name in the same folder (how Synology Photos pairs them)."""
+    stills, videos = defaultdict(list), defaultdict(list)
+    for i, path, kind in c.execute("SELECT id, path, kind FROM nasfile WHERE kind IN ('image', 'video')"):
+        (stills if kind == "image" else videos)[_stem(path)].append(i)
+    return {s: videos[k] for k, ss in stills.items() if k in videos for s in ss}
+
+
+def follow_live_pairs(c, only_groups: set[int] | None = None) -> dict:
+    """Set each Live Photo video's action from its still's decision. Call inside the caller's transaction.
+
+    Still kept -> video kept. Still waiting for review -> video waits too (so the pair is placed together).
+    Still set aside -> video set aside as well, unless the photo kept instead has no Live video of its own:
+    then this video is the only copy of the motion and it is kept (counted as 'only_motion_copy').
+    only_groups: limit to stills in these groups (after a review choice)."""
+    act = {(s, r): (a, g) for s, r, a, g in c.execute("SELECT src, ref, action, group_id FROM decision")}
+    keepers = defaultdict(list)
+    for g, s, r in c.execute("SELECT group_id, src, ref FROM dup_member WHERE keeper=1"):
+        keepers[g].append((s, r))
+    pairs = defaultdict(lambda: ([], []))
+    for i, pk, kind in c.execute("SELECT id, pair_key, kind FROM item WHERE pair_key IS NOT NULL"):
+        pairs[pk][0 if kind == "image" else 1].append(("item", i))
+    item_has_video = {s for stills, vids in pairs.values() if vids for s in stills}
+    nas_pairs = nas_live_videos(c)
+
+    def has_motion(k) -> bool:
+        return k in item_has_video if k[0] == "item" else k[1] in nas_pairs
+
+    changes, n = [], defaultdict(int)
+
+    def setv(v, new, still_groups):
+        cur = act.get(v)
+        if cur is None or cur == new:
+            return
+        if cur[1] is not None and cur[1] not in still_groups:
+            return                                  # the video is in a duplicate group of its own: that decides
+        changes.append((new[0], new[1], v[0], v[1]))
+        act[v] = new
+        n[new[0]] += 1
+
+    def aside(g) -> bool:                           # does the kept photo carry the motion already?
+        return any(has_motion(k) for k in keepers.get(g, ()))
+
+    for stills, vids in pairs.values():
+        st = [act[s] for s in stills if s in act]
+        if not st or not vids:
+            continue
+        groups = {g for _, g in st if g is not None}
+        if only_groups is not None and not groups & only_groups:
+            continue
+        acts = {a for a, _ in st}
+        g = min(groups) if groups else None
+        if "place" in acts or g is None:
+            new = ("place", None)
+        elif "review" in acts:
+            new = ("review", g)
+        elif aside(g):
+            new = ("drop", g)
+        else:
+            new = ("place", None)
+            n["only_motion_copy"] += 1
+        for v in vids:
+            setv(v, new, groups)
+    for s, vids in nas_pairs.items():
+        a, g = act.get(("nas", s), (None, None))
+        if a is None or (only_groups is not None and g not in only_groups):
+            continue
+        if a == "quarantine" and not aside(g):
+            n["only_motion_copy"] += 1
+        new = ("quarantine", g) if a == "quarantine" and aside(g) else ("keep", None)
+        for v in vids:
+            setv(("nas", v), new, {g} if g is not None else set())
+    c.executemany("UPDATE decision SET action=?, group_id=? WHERE src=? AND ref=?", changes)
+    return dict(n)
 
 
 if __name__ == "__main__":

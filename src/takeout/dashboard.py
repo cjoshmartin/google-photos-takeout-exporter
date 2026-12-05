@@ -2,10 +2,12 @@
 
 Pages
   /            progress of every stage
-  /review      look-alike groups (you decide; nothing moves until you do)
+  /review      look-alike groups (you decide; nothing moves until you do); ?show=decided to change one
   /auto        automatic duplicate groups (exact / same pixels / Live Photo motion), for inspection
   /thumb/...   small JPEG thumbnails, cached in takeout-work/thumbs
 Decisions are stored in `review_choice` (survives re-running dedupe) and applied to `decision` at once.
+Forms name a group by its members (dup_group.note), not its number: numbers change when dedupe runs again,
+so an old page can never apply a choice to a different group.
 """
 from __future__ import annotations
 
@@ -43,7 +45,7 @@ table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1p
 .small{font-size:12.5px;color:var(--muted);word-break:break-all}.tag{font-size:12px;padding:1px 6px;border-radius:9px;border:1px solid var(--line)}
 button{font:inherit;padding:6px 12px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}label{display:block;margin-top:6px}
-.pager a{margin-right:10px;color:var(--accent)}
+.pager a{margin-right:10px;color:var(--accent)}.tag.live{border-color:var(--accent);color:var(--accent)}
 .banner{border-radius:10px;padding:14px;margin:0 0 16px;border:1px solid var(--line);border-left:6px solid var(--muted)}
 .banner b{display:block;font-size:16.5px;margin-bottom:2px}.banner.ok{border-left-color:var(--keep)}
 .banner.warn{border-left-color:#d4a017}.banner.bad{border-left-color:var(--drop)}.banner.you{border-left-color:var(--accent)}
@@ -262,34 +264,49 @@ def _member_info(c, src: str, ref: int) -> dict:
         r = c.execute("""SELECT i.folder||'/'||i.fname AS name, i.size, e.path, p.w, p.h, m.local_dt FROM item i
                          JOIN extracted e ON e.item_id=i.id LEFT JOIN phash p ON p.src='item' AND p.ref=i.id
                          LEFT JOIN meta m ON m.item_id=i.id WHERE i.id=?""", (ref,)).fetchone()
+        live = c.execute("""SELECT 1 FROM item v JOIN item s ON s.pair_key=v.pair_key WHERE s.id=? AND v.kind='video'
+                             LIMIT 1""", (ref,)).fetchone()
         return {"name": r["name"], "origin": "Google Takeout", "size": r["size"], "w": r["w"], "h": r["h"],
-                "date": r["local_dt"], "path": str(STAGING / r["path"])}
+                "date": r["local_dt"], "path": str(STAGING / r["path"]), "live": bool(live)}
     r = c.execute("""SELECT n.path, n.size, p.w, p.h, pr.json FROM nasfile n LEFT JOIN phash p ON p.src='nas' AND p.ref=n.id
                      LEFT JOIN probe pr ON pr.src='nas' AND pr.ref=n.id WHERE n.id=?""", (ref,)).fetchone()
     j = json.loads(r["json"] or "{}")
+    stem = r["path"].rsplit(".", 1)[0]
+    pat = stem.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + ".%"
+    live = c.execute("SELECT 1 FROM nasfile WHERE kind='video' AND path LIKE ? ESCAPE '\\' LIMIT 1", (pat,)).fetchone()
     return {"name": r["path"].replace("/volume1/photo/", ""), "origin": "Already on the NAS", "size": r["size"],
             "w": r["w"], "h": r["h"], "date": j.get("EXIF:DateTimeOriginal") or j.get("QuickTime:CreateDate"),
-            "path": r["path"]}
+            "path": r["path"], "live": bool(live)}
 
 
-def _group_html(c, g, form: bool) -> str:
+def _group_html(c, g, mode) -> str:
+    """mode: True / 'form' = choose; 'decided' = show the choice with an undo button; False = read-only."""
+    mode = "form" if mode is True else mode
     ms = c.execute("SELECT src, ref, keeper, why FROM dup_member WHERE group_id=? ORDER BY keeper DESC", (g["id"],)).fetchall()
     cells = []
     for m in ms:
         info = _member_info(c, m["src"], m["ref"])
         k = f"{m['src']}:{m['ref']}"
         res = f"{info['w']}×{info['h']}" if info["w"] else "?"
-        ctl = (f'<label><input type="checkbox" name="keep" value="{k}" {"checked" if m["keeper"] else ""}> keep</label>'
-               if form else f'<span class="tag">{"kept" if m["keeper"] else "duplicate"}</span>')
+        if mode == "form":
+            ctl = f'<label><input type="checkbox" name="keep" value="{k}" {"checked" if m["keeper"] else ""}> keep</label>'
+        else:
+            ctl = f'<span class="tag">{"kept" if m["keeper"] else "set aside"}</span>'
+        live = ('<span class="tag live" title="The Live Photo video goes with this photo">+ Live Photo video</span> '
+                if info.get("live") else "")
         cells.append(f"""<div class="m {'keep' if m['keeper'] else ''}"><a href="/full/{k}" target="_blank">
 <img loading="lazy" src="/thumb/{k}" alt=""></a><div class="small">{html.escape(info['name'])}</div>
 <div class="small">{html.escape(info['origin'])} · {res} · {info['size'] / 1e6:.1f} MB · {html.escape(str(info['date'] or 'no date'))}</div>
-{f'<div class="small">{html.escape(m["why"])}</div>' if m["why"] else ''}{ctl}</div>""")
+{f'<div class="small">{html.escape(m["why"])}</div>' if m["why"] else ''}{live}{ctl}</div>""")
     inner = f'<div class="grid">{"".join(cells)}</div>'
-    if form:
-        inner = f"""<form method="post" action="/decide"><input type="hidden" name="group" value="{g['id']}">{inner}
+    key = f'<input type="hidden" name="key" value="{html.escape(g["note"] or "")}">'
+    if mode == "form":
+        inner = f"""<form method="post" action="/decide">{key}{inner}
 <p><button class="primary" name="op" value="keep_checked">Keep checked, set the rest aside</button>
 <button name="op" value="all">Not duplicates – keep all</button></p></form>"""
+    elif mode == "decided":
+        inner = f"""<form method="post" action="/decide">{key}{inner}
+<p><button name="op" value="undo">Undo – back to waiting for review</button></p></form>"""
     return f'<div class="card"><div class="small">Group {g["id"]} · {html.escape(g["type"])}</div>{inner}</div>'
 
 
@@ -298,19 +315,33 @@ def review(q: dict) -> bytes:
     if not _exists(c, "dup_group"):
         return page("Review", "<p>Duplicate search hasn't run yet.</p>")
     n = int(q.get("page", ["1"])[0])
+    show = "decided" if q.get("show", [""])[0] == "decided" else "pending"
     total = c.execute("SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='pending'").fetchone()[0]
-    gs = c.execute("SELECT * FROM dup_group WHERE type='lookalike' AND status='pending' ORDER BY id LIMIT ? OFFSET ?",
-                   (PER_PAGE, (n - 1) * PER_PAGE)).fetchall()
-    head = (f"<p>{total:,} look-alike groups wait for you. The suggested keeper is checked (resolution, then the NAS copy, "
-            "then metadata, then format). Burst shots can look alike: uncheck nothing you want to keep, or press "
-            "<b>Not duplicates</b>. Files set aside go to quarantine, nothing is deleted.</p>")
-    if gs:
-        head += f"""<form method="post" action="/decide"><input type="hidden" name="op" value="accept_page">
-<input type="hidden" name="groups" value="{','.join(str(g['id']) for g in gs)}">
+    n_dec = c.execute("SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='decided'").fetchone()[0]
+    gs = c.execute("SELECT * FROM dup_group WHERE type='lookalike' AND status=? ORDER BY id LIMIT ? OFFSET ?",
+                   (show, PER_PAGE, (n - 1) * PER_PAGE)).fetchall()
+    tabs = (f'<p class="pager"><a href="/review">Waiting: {total:,}</a>'
+            f'<a href="/review?show=decided">Decided: {n_dec:,} (change)</a></p>')
+    if show == "decided":
+        head = tabs + ("<p>Groups you've decided. <b>Undo</b> puts a group back on the waiting list; that works until "
+                       "its files have been copied into Synology Photos.</p>")
+        body = "".join(_group_html(c, g, "decided") for g in gs)
+        count = n_dec
+    else:
+        head = tabs + (f"<p>{total:,} look-alike groups wait for you. The suggested keeper is checked (resolution, then "
+                       "the NAS copy, then metadata, then format). Burst shots can look alike: uncheck nothing you want "
+                       "to keep, or press <b>Not duplicates</b>. Files set aside go to quarantine, nothing is deleted. "
+                       "A Live Photo's video always goes with its photo.</p>")
+        if gs:
+            keys = "".join(f'<input type="hidden" name="key" value="{html.escape(g["note"] or "")}">' for g in gs)
+            head += f"""<form method="post" action="/decide"><input type="hidden" name="op" value="accept_page">{keys}
 <button>Accept the suggestion for all {len(gs)} groups on this page</button></form>"""
-    pager = f'<p class="pager">{"" if n <= 1 else f"<a href=?page={n - 1}>← previous</a>"}' \
-            f'{"" if n * PER_PAGE >= total else f"<a href=?page={n + 1}>next →</a>"}</p>'
-    return page("Review look-alikes", head + "".join(_group_html(c, g, True) for g in gs) + pager)
+        body = "".join(_group_html(c, g, "form") for g in gs)
+        count = total
+    base = "/review?show=decided&" if show == "decided" else "/review?"
+    pager = f'<p class="pager">{"" if n <= 1 else f"<a href={base}page={n - 1}>← previous</a>"}' \
+            f'{"" if n * PER_PAGE >= count else f"<a href={base}page={n + 1}>next →</a>"}</p>'
+    return page("Review look-alikes", head + body + pager)
 
 
 def auto(q: dict) -> bytes:
@@ -325,19 +356,73 @@ def auto(q: dict) -> bytes:
                 + f'<p class="pager"><a href="/auto?type={t}&page={n + 1}">next →</a></p>')
 
 
-def apply_choice(c, gid: int, keep: list[str]) -> None:
-    ms = c.execute("SELECT src, ref FROM dup_member WHERE group_id=?", (gid,)).fetchall()
-    key = c.execute("SELECT note FROM dup_group WHERE id=?", (gid,)).fetchone()[0]
-    c.execute("BEGIN")
-    c.execute("INSERT OR REPLACE INTO review_choice VALUES (?,?,?)", (key, json.dumps(keep), time.time()))
-    c.execute("UPDATE dup_group SET status='decided' WHERE id=?", (gid,))
-    for m in ms:
-        k = f"{m['src']}:{m['ref']}"
-        kept = k in keep
-        c.execute("UPDATE dup_member SET keeper=? WHERE group_id=? AND src=? AND ref=?", (int(kept), gid, m["src"], m["ref"]))
-        act = ("place" if m["src"] == "item" else "keep") if kept else ("drop" if m["src"] == "item" else "quarantine")
-        c.execute("UPDATE decision SET action=? WHERE src=? AND ref=?", (act, m["src"], m["ref"]))
-    c.execute("COMMIT")
+class Refused(Exception):
+    """A choice that can't be applied; the message is shown to you and nothing is changed."""
+
+
+def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = False) -> list[str]:
+    """Record your choice for each look-alike group, named by its exact members (key), or undo it.
+    One write transaction (lock taken first, so the checks and the changes see the same tables); a group
+    that can't take the choice is skipped and its reason returned. keep=None means 'the suggested keepers'."""
+    from .dedupe import follow_live_pairs
+    errors, done = [], set()
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        for key, keep in choices:
+            try:
+                done.add(_apply_one(c, key, keep, undo))
+            except Refused as e:
+                errors.append(str(e))
+        if done:
+            follow_live_pairs(c, done)
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+    return errors
+
+
+def _apply_one(c, key: str, keep: list[str] | None, undo: bool) -> int:
+    row = c.execute("SELECT id FROM dup_group WHERE type='lookalike' AND note=?", (key,)).fetchone()
+    if not row:
+        raise Refused("This group isn't there any more: the duplicate search ran again since the page was "
+                      "loaded (or is running now). Reload the page; nothing was changed.")
+    gid = row[0]
+    ms = c.execute("SELECT src, ref, keeper FROM dup_member WHERE group_id=?", (gid,)).fetchall()
+    if keep is None and not undo:
+        keep = [f"{m['src']}:{m['ref']}" for m in ms if m["keeper"]]
+    members = {f"{m['src']}:{m['ref']}" for m in ms}
+    moved = []
+    for table, col, src in (("placed", "item_id", "item"), ("quarantined", "nas_id", "nas")):
+        refs = [m["ref"] for m in ms if m["src"] == src]
+        if refs and _exists(c, table):
+            moved += c.execute(f"SELECT 1 FROM {table} WHERE {col} IN ({','.join('?' * len(refs))})", refs).fetchall()
+    if moved:
+        raise Refused("Files of this group were already copied into Synology Photos or quarantined, so the "
+                      "choice can't change here any more (state/undo-placement.sh reverses a placement).")
+    if undo:
+        c.execute("DELETE FROM review_choice WHERE key=?", (key,))
+        c.execute("UPDATE dup_group SET status='pending' WHERE id=?", (gid,))
+        cols = {r[1] for r in c.execute("PRAGMA table_info(dup_member)")}
+        if "suggested" in cols:
+            c.execute("UPDATE dup_member SET keeper=COALESCE(suggested, keeper) WHERE group_id=?", (gid,))
+        for m in ms:
+            c.execute("UPDATE decision SET action='review', group_id=? WHERE src=? AND ref=?", (gid, m["src"], m["ref"]))
+    else:
+        if not keep:
+            raise Refused("Keep at least one file, or press <b>Not duplicates</b>.")
+        if not set(keep) <= members:
+            raise Refused("The files on that page don't belong to this group any more. Reload the page; nothing "
+                          "was changed.")
+        c.execute("INSERT OR REPLACE INTO review_choice VALUES (?,?,?)", (key, json.dumps(sorted(keep)), time.time()))
+        c.execute("UPDATE dup_group SET status='decided' WHERE id=?", (gid,))
+        for m in ms:
+            k = f"{m['src']}:{m['ref']}"
+            kept = k in keep
+            c.execute("UPDATE dup_member SET keeper=? WHERE group_id=? AND src=? AND ref=?", (int(kept), gid, m["src"], m["ref"]))
+            act = ("place" if m["src"] == "item" else "keep") if kept else ("drop" if m["src"] == "item" else "quarantine")
+            c.execute("UPDATE decision SET action=?, group_id=? WHERE src=? AND ref=?", (act, gid, m["src"], m["ref"]))
+    return gid
 
 
 def thumb(key: str) -> bytes | None:
@@ -422,22 +507,30 @@ class H(BaseHTTPRequestHandler):
         f = urllib.parse.parse_qs(self.rfile.read(n).decode())
         c = db()
         op = f.get("op", [""])[0]
-        if op == "accept_page":
-            for gid in f.get("groups", [""])[0].split(","):
-                if gid:
-                    keep = [f"{r[0]}:{r[1]}" for r in c.execute(
-                        "SELECT src, ref FROM dup_member WHERE group_id=? AND keeper=1", (int(gid),))]
-                    apply_choice(c, int(gid), keep)
-        elif op in ("keep_checked", "all"):
-            gid = int(f["group"][0])
-            keep = f.get("keep", []) if op == "keep_checked" else [
-                f"{r[0]}:{r[1]}" for r in c.execute("SELECT src, ref FROM dup_member WHERE group_id=?", (gid,))]
-            if not keep:
-                return self._send(page("Review", "<p>Keep at least one file, or press <b>Not duplicates</b>. "
-                                       "<a href='/review'>Back</a></p>"), code=400)
-            apply_choice(c, gid, keep)
+        keys = f.get("key", [])
+        back = self.headers.get("Referer") or "/review"
+        errors = []
+        try:
+            if not keys:
+                errors.append("Nothing was sent. Reload the page.")
+            elif op == "accept_page":
+                errors = apply_choices(c, [(k, None) for k in keys])
+            elif op == "keep_checked":
+                errors = apply_choices(c, [(keys[0], f.get("keep", []))])
+            elif op == "all":
+                errors = apply_choices(c, [(keys[0], [k for k in keys[0].split(",") if k])])
+            elif op == "undo":
+                errors = apply_choices(c, [(keys[0], None)], undo=True)
+        except sqlite3.Error as e:
+            errors.append(f"The database is busy (the duplicate search may be running): {html.escape(str(e))}. "
+                          "Try again in a few minutes; nothing was changed.")
+        if errors:
+            uniq = list(dict.fromkeys(errors))
+            more = f" ({len(errors)} groups)" if len(errors) > 1 else ""
+            return self._send(page("Review", f"<p>{'</p><p>'.join(uniq)}{more}</p><p><a href='{html.escape(back)}'>Back</a></p>"),
+                              code=409)
         self.send_response(303)
-        self.send_header("Location", self.headers.get("Referer") or "/review")
+        self.send_header("Location", back)
         self.end_headers()
 
 
