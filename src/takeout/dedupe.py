@@ -153,11 +153,16 @@ def ensure_nas_hashes(c, F: dict) -> None:
     log.info("hashing %d NAS files whose size matches another file", len(todo))
     t0 = time.time()
     with ThreadPoolExecutor(2) as ex:
+        c.execute("BEGIN")
         for i, (ref, h) in enumerate(zip([t[0] for t in todo], ex.map(lambda t: _xxh(t[1]), todo))):
             c.execute("INSERT OR REPLACE INTO nashash VALUES (?,?)", (ref, h))
             F[("nas", ref)]["xxh3"] = h
+            if i % 200 == 199:                    # one commit (disk sync) per 200 rows, not per row
+                c.execute("COMMIT")
+                c.execute("BEGIN")
             if i % 2000 == 1999:
                 log.info("  %d / %d (%.0f files/s)", i + 1, len(todo), (i + 1) / (time.time() - t0))
+        c.execute("COMMIT")
 
 
 def ensure_idh(c, F: dict, keys: set) -> None:
@@ -173,11 +178,16 @@ def ensure_idh(c, F: dict, keys: set) -> None:
             res = {d["SourceFile"]: d.get("File:ImageDataHash") for d in
                    tools[n % 4].json([F[k]["path"] for k in b], "-api", "imagehashtype=MD5", "-ImageDataHash")}
             return [(k[0], k[1], res.get(F[k]["path"])) for k in b]
+        t0 = time.time()
         with ThreadPoolExecutor(4) as ex:
-            for rows in ex.map(work, enumerate(batches)):
+            for i, rows in enumerate(ex.map(work, enumerate(batches))):
+                c.execute("BEGIN")
                 c.executemany("INSERT OR REPLACE INTO idh VALUES (?,?,?)", rows)
+                c.execute("COMMIT")
                 for s, r, h in rows:
                     have[(s, r)] = h
+                if i % 100 == 99:
+                    log.info("  %d / %d (%.1f files/s)", (i + 1) * 20, len(todo), (i + 1) * 20 / (time.time() - t0))
     finally:
         for t in tools:
             t.close()
@@ -249,6 +259,8 @@ def run() -> dict:
         if k in uf.p:
             groups[uf.find(k)].append(k)
     groups = {r: ks for r, ks in groups.items() if len(ks) > 1}
+    log.info("%d duplicate groups (exact / same pixels); writing them", len(groups))
+    c.execute("BEGIN")
 
     # 3. keepers and actions for automatic groups
     action: dict[tuple, tuple[str, int | None]] = {}
@@ -291,6 +303,7 @@ def run() -> dict:
                           (gid, *v, "motion part of a Live Photo the NAS already has"))
                 action[v] = ("drop", gid)
 
+    log.info("looking for look-alikes")
     # 5. look-alikes (review only)
     imgs = [(k, f) for k, f in F.items() if f["kind"] == "image" and f.get("h64") and k not in action]
     buckets = defaultdict(list)
@@ -319,6 +332,7 @@ def run() -> dict:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
     pending = 0
+    log.info("%d look-alike pairs in %d groups", len(pairs), sum(len(v) > 1 for v in lgroups.values()))
     for ks in lgroups.values():
         if len(ks) < 2:
             continue
@@ -342,9 +356,8 @@ def run() -> dict:
     for k in F:
         a, g = action.get(k, ("place" if k[0] == "item" else "keep", None))
         rows.append((k[0], k[1], a, g))
-    c.execute("BEGIN")
     c.executemany("INSERT INTO decision VALUES (?,?,?,?)", rows)
-    c.execute("COMMIT")
+    c.execute("COMMIT")                         # opened before step 3
     out = {f"{s}:{a}": n for s, a, n in c.execute("SELECT src, action, count(*) FROM decision GROUP BY 1, 2")}
     out.update({f"groups:{t}": n for t, n in c.execute("SELECT type, count(*) FROM dup_group GROUP BY 1")})
     out["lookalike_pending"] = pending

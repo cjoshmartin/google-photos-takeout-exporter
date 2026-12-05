@@ -50,7 +50,7 @@ def set_status(**kw) -> None:
 
 
 def _progress_counter() -> int:
-    """Sum of rows the stages write; it rises whenever any stage makes progress."""
+    """Rows the stages write plus the log size: it changes whenever a stage makes progress or logs."""
     c = sqlite3.connect(str(DB_PATH), timeout=30)
     total = 0
     for t in ("extracted", "probe", "phash", "idh", "nashash", "decision", "meta"):
@@ -59,6 +59,10 @@ def _progress_counter() -> int:
         except sqlite3.Error:
             pass
     c.close()
+    try:
+        total += LOG_FILE.stat().st_size
+    except OSError:
+        pass
     return total
 
 

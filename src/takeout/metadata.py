@@ -48,14 +48,31 @@ CREATE TABLE IF NOT EXISTS meta (
 _tf = None
 
 
+def _num(v) -> float | None:
+    """A GPS value as a number; None when it's missing or not numeric (exiftool gives '' or 'undef' for
+    some broken tags)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def tz_for(lat, lon) -> str:
     global _tf
+    lat, lon = _num(lat), _num(lon)
     if lat is None or lon is None or (lat == 0 and lon == 0):
         return DEFAULT_TZ
     if _tf is None:
         from timezonefinder import TimezoneFinder
         _tf = TimezoneFinder()
-    return _tf.timezone_at(lng=lon, lat=lat) or DEFAULT_TZ
+    try:
+        return _tf.timezone_at(lng=lon, lat=lat) or DEFAULT_TZ
+    except ValueError:                              # out-of-range coordinates
+        return DEFAULT_TZ
 
 
 def _parse(s: str) -> datetime | None:
@@ -82,8 +99,10 @@ def plan_one(item: dict, p: dict) -> tuple[list[str], str | None, str, str]:
     """(exiftool args, local 'YYYY-MM-DD HH:MM:SS' or None, tz name, source)."""
     ext = item["ext"]
     is_video = ext in VIDEO
-    flat = p.get("Composite:GPSLatitude") or p.get("EXIF:GPSLatitude")
-    flon = p.get("Composite:GPSLongitude") or p.get("EXIF:GPSLongitude")
+    flat = _num(p.get("Composite:GPSLatitude"))
+    flat = flat if flat is not None else _num(p.get("EXIF:GPSLatitude"))
+    flon = _num(p.get("Composite:GPSLongitude"))
+    flon = flon if flon is not None else _num(p.get("EXIF:GPSLongitude"))
     has_gps = flat is not None and flon is not None and not (flat == 0 and flon == 0)
     tzname = tz_for(*(flat, flon) if has_gps else (item["lat"], item["lon"]))
     zone = ZoneInfo(tzname)
@@ -182,8 +201,12 @@ def run() -> dict:
 
     try:
         with ThreadPoolExecutor(4) as ex:
+            c.execute("BEGIN")
             for i, row in enumerate(ex.map(work, enumerate(rows))):
                 c.execute("INSERT OR REPLACE INTO meta VALUES (?,?,?,?,?,?,?)", row)
+                if i % 200 == 199:                # one commit (disk sync) per 200 rows, not per row
+                    c.execute("COMMIT")
+                    c.execute("BEGIN")
                 if row[5]:
                     stats["errors"] += 1
                 elif "not_writable" in row[3]:
@@ -194,7 +217,10 @@ def run() -> dict:
                     stats["written"] += 1
                 if i % 2000 == 1999:
                     log.info("%d / %d (%.1f files/s)", i + 1, len(rows), (i + 1) / (time.time() - t0))
+            c.execute("COMMIT")
     finally:
+        if c.in_transaction:
+            c.execute("COMMIT")                   # keep what finished if a file failed
         for t in tools:
             t.close()
     return stats
