@@ -7,7 +7,8 @@ API (JSON; every route except /api/login and /api/session needs a signed-in sess
   POST /api/logout                      clears it
   GET  /api/progress                    status, stage bars, duplicates summary, disks, recent log
   GET  /api/review?show=pending|decided&after=<group id>
-  POST /api/decide  {op, key, keep[]} | {op: "page", groups: [{key, keep[]}]}   op: keep | all | undo | page
+  POST /api/decide  {op, key, keep[]} | {op: "page", groups: [{key, keep[]}]}   op: keep | all | none | undo | page
+                    (none = Delete all: no photo of the group is kept)
   GET  /api/auto?type=exact|same_pixels|same_name|live_motion|lookalike&page=N
   GET  /thumb/<src:ref>, /full/<src:ref> images
 Everything else is a file of the web app. Its pages hold no data; they redirect to /login when signed out.
@@ -275,7 +276,8 @@ class Refused(Exception):
     """A choice that can't be applied; the message is shown to you and nothing is changed."""
 
 
-def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = False) -> dict[str, str | None]:
+def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = False,
+                  keep_none: bool = False) -> dict[str, str | None]:
     """Record your choice for each look-alike group, named by its exact members (key), or undo it.
     One write transaction (lock taken first, so the checks and the changes see the same tables); a group
     that can't take the choice is skipped. Returns key -> None (applied) or the reason it wasn't.
@@ -287,7 +289,7 @@ def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = F
     try:
         for key, keep in choices:
             try:
-                done.add(_apply_one(c, key, keep, undo))
+                done.add(_apply_one(c, key, keep, undo, keep_none))
                 out[key] = None
             except Refused as e:
                 out[key] = str(e)
@@ -300,7 +302,7 @@ def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = F
     return out
 
 
-def _apply_one(c, key: str, keep: list[str] | None, undo: bool) -> int:
+def _apply_one(c, key: str, keep: list[str] | None, undo: bool, keep_none: bool = False) -> int:
     row = c.execute("SELECT id FROM dup_group WHERE type='lookalike' AND note=?", (key,)).fetchone()
     if not row:
         raise Refused("This group isn't there any more: the duplicate search ran again since the page was "
@@ -327,8 +329,10 @@ def _apply_one(c, key: str, keep: list[str] | None, undo: bool) -> int:
         for m in ms:
             c.execute("UPDATE decision SET action='review', group_id=? WHERE src=? AND ref=?", (gid, m["src"], m["ref"]))
     else:
-        if not keep:
-            raise Refused("Keep at least one photo, or choose Not duplicates.")
+        if keep_none:
+            keep = []                                   # Delete all: none of them is kept
+        elif not keep:
+            raise Refused("Keep at least one photo, or choose Not duplicates or Delete all.")
         if not set(keep) <= members:
             raise Refused("The photos on that page don't belong to this group any more. Reload the page; nothing "
                           "was changed.")
@@ -368,13 +372,15 @@ def decide(body: dict) -> tuple[int, dict]:
             choices = [(key, keep)]
         elif op == "all":
             choices = [(key, [k for k in key.split(",") if k])]
+        elif op == "none":
+            choices = [(key, [])]
         elif op == "undo":
             choices = [(key, None)]
         else:
             return 400, {"error": "Unknown action."}
     c = db()
     try:
-        res = apply_choices(c, choices, undo=op == "undo")
+        res = apply_choices(c, choices, undo=op == "undo", keep_none=op == "none")
     except sqlite3.Error as e:
         return 503, {"error": f"The database is busy ({e}). Nothing was saved; try again in a minute."}
     results = []

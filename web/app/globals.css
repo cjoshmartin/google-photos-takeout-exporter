@@ -67,6 +67,7 @@ button {
   background: var(--card); color: var(--fg); cursor: pointer; min-height: 40px;
 }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button.danger { color: var(--drop); border-color: var(--drop); }
 button.link { border: 0; background: none; color: var(--accent); padding: 6px 2px; min-height: 0; text-decoration: underline; }
 button[aria-disabled="true"], button:disabled { opacity: 0.55; cursor: progress; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

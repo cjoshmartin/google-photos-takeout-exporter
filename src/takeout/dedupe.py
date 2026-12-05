@@ -552,7 +552,7 @@ def run() -> dict:
                 if not keep:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
-        c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "decided" if chosen else "pending", key))
+        c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
             keep = int(k == ks[0]) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen)
             c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
@@ -680,8 +680,10 @@ def follow_live_pairs(c, only_groups: set[int] | None = None) -> dict:
         act[v] = new
         n[new[0]] += 1
 
-    def aside(g) -> bool:                           # does the kept photo carry the motion already?
-        return any(has_motion(k) for k in keepers.get(g, ()))
+    def aside(g) -> bool:
+        """Set the video aside with its photo? Yes when the photo kept instead carries the motion already, or
+        when nothing in the group is kept (you chose Delete all)."""
+        return not keepers.get(g) or any(has_motion(k) for k in keepers.get(g, ()))
 
     for stills, vids in pairs.values():
         st = [act[s] for s in stills if s in act]

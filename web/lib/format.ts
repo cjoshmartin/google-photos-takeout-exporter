@@ -54,6 +54,8 @@ export function savedSummary(ms: Member[]): string {
   const kept = ms.filter((m) => m.keeper);
   const aside = ms.filter((m) => !m.keeper);
   if (aside.length === 0) return `Not duplicates: keeping all ${ms.length} photos.`;
+  if (kept.length === 0)
+    return `Deleting all ${ms.length} photos: none is kept. Google copies aren't copied in; photos already on your NAS go to quarantine.`;
   const origins = new Set(ms.map((m) => m.origin));
   const same = origins.size === 1;
   const where = same ? ` All ${originLabel(ms[0]!)}.` : "";
@@ -63,7 +65,7 @@ export function savedSummary(ms: Member[]): string {
 /** The short sentence a screen reader hears when a save finishes. */
 export function savedAnnouncement(id: number, ms: Member[]): string {
   const aside = ms.filter((m) => !m.keeper).length;
-  return aside === 0
-    ? `Group ${id} saved: keeping all ${ms.length}.`
-    : `Group ${id} saved: keeping ${ms.length - aside}, setting aside ${aside}.`;
+  if (aside === 0) return `Group ${id} saved: keeping all ${ms.length}.`;
+  if (aside === ms.length) return `Group ${id} saved: deleting all ${ms.length}.`;
+  return `Group ${id} saved: keeping ${ms.length - aside}, setting aside ${aside}.`;
 }

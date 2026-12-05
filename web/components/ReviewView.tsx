@@ -142,6 +142,7 @@ export function ReviewView() {
     void send([it.group.key], "keep", { key: it.group.key, keep: it.checked }, "Saving…");
   };
   const onAll = (it: Item) => void send([it.group.key], "all", { key: it.group.key }, "Saving…");
+  const onNone = (it: Item) => void send([it.group.key], "none", { key: it.group.key }, "Deleting…");
   const onUndo = (it: Item) => void send([it.group.key], "undo", { key: it.group.key }, "Undoing…");
   const choosable = items.filter((it) => it.view === "choose" && !it.busyLabel);
   const onSavePage = () => {
@@ -195,7 +196,7 @@ export function ReviewView() {
         <p>
           The suggested keeper is ticked (resolution, then the NAS copy, then metadata, then format). Change the
           ticks if you disagree. Burst shots can
-          look alike: untick nothing you want to keep, or choose <b>Not duplicates</b>. Each group saves on its own, so
+          look alike: untick nothing you want to keep, or choose <b>Not duplicates</b>. <b>Delete all</b> keeps none of a group (Undo brings it back). Each group saves on its own, so
           you can move on while earlier ones are still saving. Photos set aside aren't deleted: NAS photos go to
           quarantine, Google copies are simply not copied in. A Live Photo&apos;s video always goes with its photo.
         </p>
@@ -242,6 +243,7 @@ export function ReviewView() {
           onToggle={(m) => toggle(it.group.key, m)}
           onKeep={() => onKeep(it)}
           onAll={() => onAll(it)}
+          onNone={() => onNone(it)}
           onUndo={() => onUndo(it)}
         />
       ))}

@@ -15,6 +15,7 @@ export type CardProps = {
   onToggle?: (memberKey: string) => void;
   onKeep?: () => void;
   onAll?: () => void;
+  onNone?: () => void;
   onUndo?: () => void;
 };
 
@@ -170,12 +171,15 @@ export function GroupCard(p: CardProps) {
               <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onAll)}>
                 Not duplicates – keep all{forGroup}
               </button>
+              <button type="button" className="danger" aria-disabled={busy || undefined} onClick={guard(p.onNone)}>
+                Delete all{forGroup}
+              </button>
             </>
           )}
           {saved && (
             <>
               <span className="done" aria-hidden="true">
-                Saved ✓
+                {g.members.every((m) => !m.keeper) ? "Deleted all ✓" : "Saved ✓"}
               </span>
               <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onUndo)}>
                 Undo{forGroup}

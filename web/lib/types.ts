@@ -84,7 +84,7 @@ export type ReviewResponse = {
   hasMore: boolean;
 };
 
-export type DecideOp = "keep" | "all" | "undo" | "page";
+export type DecideOp = "keep" | "all" | "none" | "undo" | "page";
 
 export type DecideResponse = {
   results: { key: string; ok: boolean; error: string | null; group: Group | null }[];
