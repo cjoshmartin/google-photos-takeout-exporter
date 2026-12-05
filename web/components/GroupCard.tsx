@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { baseName, memberSummary, originLabel, savedSummary } from "@/lib/format";
 import type { Group, Member } from "@/lib/types";
 
@@ -60,8 +61,9 @@ function MemberTile({
         {originLabel(m)} · {memberSummary(m)}
       </div>
       {m.live && <span className="tag live">+ Live Photo video goes with it</span>}
-      {view === "choose" && m.suggested && <span className="tag kept">suggested keeper</span>}
-      {m.why && view === "choose" && <div className="small">Not suggested: {m.why}</div>}
+      {m.suggested && <span className="tag kept">suggested keeper</span>}
+      {m.why && <div className="small">Not suggested: {m.why}</div>}
+      <div className="choice">
       {view === "choose" ? (
         <label htmlFor={inputId}>
           <input
@@ -81,6 +83,7 @@ function MemberTile({
           {m.keeper ? "kept" : view === "view" ? "duplicate" : "set aside"}
         </span>
       )}
+      </div>
     </li>
   );
 }
@@ -94,44 +97,55 @@ export function GroupCard(p: CardProps) {
   };
   const forGroup = <span className="vh"> for group {g.id}</span>;
 
-  const status = busy ? (
-    <p className="status">
-      <span className="spin" aria-hidden="true" />
-      {p.busyLabel}
-    </p>
-  ) : p.error ? (
-    <p className="status err" role="alert">
-      {p.error}
-    </p>
-  ) : null;
+  // Nothing on the page may move while you work further down: a card never gets shorter while it's
+  // shown (saving, saved, undone), and the status line below the buttons is always there.
+  const ref = useRef<HTMLElement>(null);
+  const tallest = useRef(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const h = el.getBoundingClientRect().height;
+    if (h < tallest.current) el.style.minHeight = `${tallest.current}px`;
+    else tallest.current = h;
+  });
+  useEffect(() => {
+    const reset = () => {
+      if (ref.current) ref.current.style.minHeight = "";
+      tallest.current = 0;
+    };
+    window.addEventListener("resize", reset);
+    return () => window.removeEventListener("resize", reset);
+  }, []);
 
-  if (view === "saved") {
-    return (
-      <section className="card group saved" aria-labelledby={hid} aria-busy={busy} data-key={g.key}>
-        <div className="gh">
-          <h2 id={hid} tabIndex={-1}>
-            Group {g.id}: saved
-          </h2>
-        </div>
-        <p style={{ margin: "6px 0 0" }}>{savedSummary(g.members)}</p>
-        <div className="actions">
-          <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onUndo)}>
-            Undo{forGroup}
-          </button>
-        </div>
-        {status}
-      </section>
-    );
-  }
+  const status = (
+    <p className={`status${p.error && !busy ? " err" : ""}`} role={p.error && !busy ? "alert" : undefined}>
+      {busy ? (
+        <>
+          <span className="spin" aria-hidden="true" />
+          {p.busyLabel}
+        </>
+      ) : (
+        p.error ?? ""
+      )}
+    </p>
+  );
 
+  const saved = view === "saved";
   return (
-    <section className={`card group${busy ? " busy" : ""}`} aria-labelledby={hid} aria-busy={busy} data-key={g.key}>
+    <section
+      ref={ref}
+      className={`card group${busy ? " busy" : ""}${saved ? " saved" : ""}`}
+      aria-labelledby={hid}
+      aria-busy={busy}
+      data-key={g.key}
+    >
       <div className="gh">
         <h2 id={hid} tabIndex={-1}>
-          Group {g.id}: {g.members.length} {g.members.some((m) => m.video) ? "files" : "photos"}
+          Group {g.id}: {saved ? "saved" : `${g.members.length} ${g.members.some((m) => m.video) ? "files" : "photos"}`}
         </h2>
         <span className="small">{TYPE_LABEL[g.type]}</span>
       </div>
+      {saved && <p className="vh">{savedSummary(g.members)}</p>}
       <ul className="grid" style={{ listStyle: "none", padding: 0 }}>
         {g.members.map((m) => (
           <MemberTile
@@ -145,24 +159,36 @@ export function GroupCard(p: CardProps) {
           />
         ))}
       </ul>
-      {view === "choose" && (
+      {view !== "view" && (
         <div className="actions">
-          <button type="button" className="primary" aria-disabled={busy || undefined} onClick={guard(p.onKeep)}>
-            Keep checked, set the rest aside{forGroup}
-          </button>
-          <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onAll)}>
-            Not duplicates – keep all{forGroup}
-          </button>
+          {view === "choose" && (
+            <>
+              <button type="button" className="primary" aria-disabled={busy || undefined} onClick={guard(p.onKeep)}>
+                Keep checked, set the rest aside{forGroup}
+              </button>
+              <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onAll)}>
+                Not duplicates – keep all{forGroup}
+              </button>
+            </>
+          )}
+          {saved && (
+            <>
+              <span className="done" aria-hidden="true">
+                Saved ✓
+              </span>
+              <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onUndo)}>
+                Undo{forGroup}
+              </button>
+            </>
+          )}
+          {view === "decided" && (
+            <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onUndo)}>
+              Undo – back to waiting{forGroup}
+            </button>
+          )}
         </div>
       )}
-      {view === "decided" && (
-        <div className="actions">
-          <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onUndo)}>
-            Undo – back to waiting{forGroup}
-          </button>
-        </div>
-      )}
-      {status}
+      {view !== "view" && status}
     </section>
   );
 }

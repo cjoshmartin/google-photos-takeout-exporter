@@ -115,7 +115,10 @@ pre.log { font-size: 12.5px; white-space: pre-wrap; word-break: break-word; marg
 .group .gh { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; }
 .group .gh h2 { margin: 0; }
 .group.busy .grid { opacity: 0.55; }
-.group.saved { padding-top: 10px; padding-bottom: 10px; }
+.group.saved .grid { opacity: 0.7; }
+.group.saved { border-color: var(--keep); }
+.actions .done { display: inline-flex; align-items: center; min-height: 40px; color: var(--keep); font-weight: 650; }
+main { overflow-anchor: auto; }
 .grid { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
 .m { width: 240px; max-width: 100%; border: 2px solid var(--line); border-radius: 8px; padding: 8px; }
 .m.keep { border-color: var(--keep); }
@@ -123,9 +126,10 @@ pre.log { font-size: 12.5px; white-space: pre-wrap; word-break: break-word; marg
 .m img { display: block; width: 100%; height: 180px; object-fit: contain; background: #0001; border-radius: 4px; }
 .m .vthumb { display: flex; align-items: center; justify-content: center; height: 180px; background: #0001; border-radius: 4px; color: var(--muted); }
 .m .name { font-size: 13px; word-break: break-all; margin-top: 6px; }
-.m label { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-weight: 600; cursor: pointer; min-height: 32px; }
+.m .choice { display: flex; align-items: center; height: 40px; margin-top: 6px; }
+.m label { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; height: 40px; }
 .m input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--keep); }
-.status { margin: 8px 0 0; display: flex; align-items: center; gap: 8px; }
+.status { margin: 8px 0 0; display: flex; align-items: center; gap: 8px; min-height: 1.5em; }
 .status.err { color: var(--drop); }
 .spin {
   width: 16px; height: 16px; border: 2.5px solid var(--line); border-top-color: var(--accent);

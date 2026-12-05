@@ -75,7 +75,7 @@ export function ReviewView() {
 
   useEffect(() => {
     if (focusNext.current) {
-      document.getElementById(focusNext.current)?.focus();
+      document.getElementById(focusNext.current)?.focus({ preventScroll: true }); // never move the page under you
       focusNext.current = null;
     }
   });
@@ -220,10 +220,13 @@ export function ReviewView() {
         <p>{show === "pending" ? "Nothing is waiting for you. All look-alikes have been decided." : "Nothing decided yet."}</p>
       )}
 
-      {show === "pending" && choosable.length > 1 && (
+      {show === "pending" && items.length > 0 && (
+        // always shown while groups are on the page, so the list below it never moves
         <div className="actions" style={{ marginBottom: 14 }}>
-          <button type="button" onClick={onSavePage}>
-            Save the {choosable.length} groups shown as ticked
+          <button type="button" onClick={onSavePage} aria-disabled={choosable.length === 0 || undefined}>
+            {choosable.length
+              ? `Save the ${choosable.length} group${choosable.length === 1 ? "" : "s"} shown as ticked`
+              : "All groups shown are saved"}
           </button>
         </div>
       )}
