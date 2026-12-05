@@ -10,7 +10,8 @@ API (JSON; every route except /api/login and /api/session needs a signed-in sess
   POST /api/decide  {op, key, keep[]} | {op: "page", groups: [{key, keep[]}]}   op: keep | all | none | undo | page
                     (none = Delete all: no photo of the group is kept)
   GET  /api/auto?type=exact|same_pixels|same_name|live_motion|lookalike&page=N
-  GET  /thumb/<src:ref>, /full/<src:ref> images
+  GET  /thumb/<src:ref>, /full/<src:ref> images (thumbnails: 360 px WebP, made ahead of time by a background
+                                         worker in review order; cached by the browser for 30 days)
 Everything else is a file of the web app. Its pages hold no data; they redirect to /login when signed out.
 
 Choices name a look-alike group by its members (dup_group.note), never by its number: numbers change when
@@ -29,7 +30,9 @@ import io
 import json
 import mimetypes
 import os
+import queue
 import shutil
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -45,6 +48,8 @@ THUMBS = WORK / "thumbs"
 STAGING = WORK / "staging"
 PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 PAGE_SIZE = 20
+THUMB_PX = 360          # longest side; cards show images at most 240 x 180 CSS px
+THUMB_Q = 60            # WebP quality: small files, still clean at card size
 SESSION_DAYS = 30
 COOKIE = "takeout_session"
 STALL_MIN = 15          # no progress for this long while running -> amber
@@ -252,6 +257,11 @@ def review(q: dict) -> dict:
     after = int(q.get("after", ["0"])[0] or 0)
     gs = c.execute("SELECT * FROM dup_group WHERE type='lookalike' AND status=? AND id>? ORDER BY id LIMIT ?",
                    (show, after, PAGE_SIZE + 1)).fetchall()
+    if show == "pending":
+        try:
+            _warm_review(after, 3, priority=0)          # this page first, then the next two
+        except sqlite3.Error:
+            pass
     return {"ready": True, "show": show, "groups": [group_json(c, g) for g in gs[:PAGE_SIZE]],
             "counts": _counts(c), "hasMore": len(gs) > PAGE_SIZE}
 
@@ -400,31 +410,155 @@ def _raw_preview(path: str) -> bytes | None:
         return None
 
 
-def thumb(key: str) -> bytes | None:
-    src, ref = key.split(":")
-    THUMBS.mkdir(parents=True, exist_ok=True)
-    out = THUMBS / f"{src}-{int(ref)}.jpg"
-    if out.exists():
-        return out.read_bytes()
+def _thumb_path(src: str, ref: int) -> Path:
+    return THUMBS / f"{src}-{int(ref)}.webp"
+
+
+_gen_guard = threading.Lock()
+_gen_locks: dict[str, threading.Lock] = {}
+_gen_slots = threading.BoundedSemaphore(2)      # thumbnails made for page requests at once; the background
+                                                # worker makes one at a time on its own (memory: 512 MB cap)
+
+
+ORIENT = {2: 0, 3: 3, 4: 1, 5: 4, 6: 5, 7: 6, 8: 2}    # EXIF orientation -> PIL transpose method
+
+
+def _heif_preview(path: str):
+    """The small preview stored inside a HEIC (iPhones: 320 px or so), oriented; None if there isn't one.
+    Avoids decoding the full 12-48 megapixels just for a thumbnail."""
+    from PIL import Image
+    import pillow_heif
+    hf = pillow_heif.open_heif(path, convert_hdr_to_8bit=True)
+    img = hf[hf.primary_index]
+    if not img.info.get("thumbnails"):
+        return None
+    im = img.get_thumbnail(0).to_pillow()
+    if max(im.size) < 200:
+        return None
+    with Image.open(path) as full:                   # reads the header only
+        o = full.getexif().get(0x0112, 1)
+    return im.transpose(ORIENT[o]) if o in ORIENT else im
+
+
+def _render_thumb(path: str) -> bytes | None:
     from PIL import Image, ImageOps
     import pillow_heif
     pillow_heif.register_heif_opener()
-    path = _member_info(db(), src, int(ref))["path"]
-    try:
-        with open(path, "rb") as f:
-            is_jpeg = f.read(3) == b"\xff\xd8\xff"
-        data = _raw_preview(path) if path.rsplit(".", 1)[-1].lower() in RAW and not is_jpeg else None
-        with Image.open(io.BytesIO(data) if data else path) as im:
-            if im.format == "JPEG":
-                im.draft("RGB", (480, 480))
-            im = ImageOps.exif_transpose(im).convert("RGB")
-            im.thumbnail((480, 480))
+    with open(path, "rb") as f:
+        head = f.read(12)
+    is_jpeg = head[:3] == b"\xff\xd8\xff"
+    if head[4:8] == b"ftyp":
+        try:
+            pv = _heif_preview(path)
+        except Exception:  # noqa: BLE001  (not a HEIF pillow_heif understands: decode it the normal way)
+            pv = None
+        if pv is not None:
+            pv = pv.convert("RGB")
+            pv.thumbnail((THUMB_PX, THUMB_PX), Image.Resampling.BILINEAR)
             b = io.BytesIO()
-            im.save(b, "JPEG", quality=80)
-    except Exception:
+            pv.save(b, "WEBP", quality=THUMB_Q, method=4)
+            return b.getvalue()
+    data = _raw_preview(path) if path.rsplit(".", 1)[-1].lower() in RAW and not is_jpeg else None
+    with Image.open(io.BytesIO(data) if data else path) as im:
+        # decode at 1/2 .. 1/8 size (JPEG and MPO, the multi-picture JPEG many cameras and iPhones write;
+        # other formats ignore it): a 27 MP camera JPEG took 321 MB decoded in full, ~15 MB this way
+        im.draft("RGB", (THUMB_PX, THUMB_PX))
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((THUMB_PX, THUMB_PX), Image.Resampling.BILINEAR, reducing_gap=2.0)
+        b = io.BytesIO()
+        im.save(b, "WEBP", quality=THUMB_Q, method=4)
+        return b.getvalue()
+
+
+def make_thumb(src: str, ref: int, wait: bool = True, background: bool = False) -> bytes | None:
+    """The thumbnail, made once and kept in THUMBS. A file that can't be shown (a video, a broken image)
+    leaves a .none marker so it isn't tried again."""
+    out = _thumb_path(src, ref)
+    if out.exists():
+        return out.read_bytes()
+    none = out.with_suffix(".none")
+    if none.exists():
         return None
-    out.write_bytes(b.getvalue())
-    return b.getvalue()
+    key = f"{src}:{ref}"
+    with _gen_guard:
+        lock = _gen_locks.setdefault(key, threading.Lock())
+    if not lock.acquire(blocking=wait):
+        return None                                  # the other path is making it right now
+    try:
+        if out.exists():                             # made while we waited
+            return out.read_bytes()
+        if not background:
+            _gen_slots.acquire()
+        try:
+            conn = db()
+            try:
+                info = _member_info(conn, src, int(ref))
+            finally:
+                conn.close()
+            try:
+                b = None if info.get("video") else _render_thumb(info["path"])
+            except Exception:  # noqa: BLE001  (unreadable files just get no thumbnail)
+                b = None
+        finally:
+            if not background:
+                _gen_slots.release()
+        THUMBS.mkdir(parents=True, exist_ok=True)
+        if b is None:
+            none.touch()
+            return None
+        tmp = out.with_suffix(".tmp")
+        tmp.write_bytes(b)
+        os.replace(tmp, out)
+        return b
+    finally:
+        lock.release()
+        with _gen_guard:
+            _gen_locks.pop(key, None)
+
+
+def thumb(key: str) -> bytes | None:
+    src, ref = key.split(":")
+    return make_thumb(src, int(ref))
+
+
+# ----- thumbnails made ahead of time -------------------------------------------------------------------
+# One background worker makes the thumbnails of the look-alike groups waiting for review, in the order the
+# review page shows them. When a page is opened, its groups and the next two pages jump the queue.
+_warm_q: queue.PriorityQueue = queue.PriorityQueue()
+_warm_seen: set[str] = set()
+_warm_n = 0
+
+
+def warm(keys: list[str], priority: int) -> None:
+    global _warm_n
+    for k in keys:
+        src, ref = k.split(":")
+        p = _thumb_path(src, int(ref))
+        if p.exists() or p.with_suffix(".none").exists():
+            continue
+        if priority > 0 and k in _warm_seen:
+            continue                                     # already queued; only page requests re-queue
+        _warm_seen.add(k)
+        _warm_n += 1
+        _warm_q.put((priority, _warm_n, k))
+
+
+def _warm_worker() -> None:
+    while True:
+        _, _, k = _warm_q.get()
+        try:
+            src, ref = k.split(":")
+            make_thumb(src, int(ref), wait=False, background=True)
+        except Exception:  # noqa: BLE001  (keep going: a missing thumbnail is made on request instead)
+            pass
+
+
+def _warm_review(after: int, pages: int, priority: int) -> None:
+    rows = db().execute("""SELECT m.src, m.ref FROM dup_member m JOIN dup_group g ON g.id=m.group_id
+                           WHERE g.id IN (SELECT id FROM dup_group WHERE type='lookalike' AND status='pending'
+                                          AND id>? ORDER BY id LIMIT ?) ORDER BY g.id""",
+                        (after, PAGE_SIZE * pages)).fetchall()
+    warm([f"{s}:{r}" for s, r in rows], priority)
 
 
 def full(key: str) -> tuple[bytes, str] | None:
@@ -506,6 +640,13 @@ def _is_asset(p: str) -> bool:
 class H(BaseHTTPRequestHandler):
     server_version = "takeout-dashboard"
     sys_version = ""
+    protocol_version = "HTTP/1.1"       # keep-alive: a page of thumbnails reuses a few TLS connections
+    timeout = 120                       # close idle keep-alive connections
+
+    def setup(self):
+        super().setup()
+        # send each response at once: with keep-alive, Nagle + delayed ACK otherwise add ~40 ms per image
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def log_message(self, fmt, *args):            # requests are not logged (paths contain file names)
         pass
@@ -623,7 +764,8 @@ class H(BaseHTTPRequestHandler):
             try:
                 if p.startswith("/thumb/"):
                     b = thumb(p[7:])
-                    return self._send(b, "image/jpeg", cache="private, max-age=86400") if b else self._send(b"", "text/plain", 404)
+                    return (self._send(b, "image/webp", cache="private, max-age=2592000, immutable") if b
+                            else self._send(b"", "text/plain", 404, cache="private, max-age=3600"))
                 r = full(p[6:])
                 return self._send(r[0], r[1], cache="private, max-age=86400") if r else self._send(b"", "text/plain", 404)
             except (OSError, ValueError, TypeError, sqlite3.Error):
@@ -674,17 +816,23 @@ class H(BaseHTTPRequestHandler):
 
 
 def _warm() -> None:
-    """Build the NAS Live Photo index now, so the first review choice doesn't wait for it (~2 s)."""
+    """At start: build the NAS Live Photo index (so the first review choice doesn't wait ~2 s), then queue
+    the thumbnails of every look-alike group waiting for review, in review order."""
     try:
         from .dedupe import _nas_live_cached
         _nas_live_cached(db())
     except Exception:  # noqa: BLE001  (no database yet: the first choice builds it instead)
+        pass
+    try:
+        _warm_review(0, 1_000_000, priority=5)
+    except sqlite3.Error:
         pass
 
 
 def main() -> None:
     if not PASSWORD:
         raise SystemExit("DASHBOARD_PASSWORD is not set")
+    threading.Thread(target=_warm_worker, daemon=True).start()
     threading.Thread(target=_warm, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("DASHBOARD_PORT", "8765"))), H)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -55,7 +55,8 @@ function MemberTile({
             video
           </span>
         ) : (
-          <img src={`/thumb/${m.key}`} alt="" loading="lazy" decoding="async" />
+          // 360 px WebP made ahead of time by the server; "v" changes when the thumbnail format does
+          <img src={`/thumb/${m.key}?v=2`} alt="" width={240} height={180} loading="lazy" decoding="async" />
         )}
       </a>
       <div className="name">{m.name}</div>
