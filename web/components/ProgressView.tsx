@@ -185,11 +185,27 @@ export function ProgressView() {
                     </td>
                   </tr>
                   <tr>
-                    <th scope="row">Automatic groups: identical / same picture / Live Photo video</th>
+                    <th scope="row">Automatic: identical files</th>
                     <td className="n">
-                      <Link href="/auto?type=exact">{num(data.dupes.groups.exact)}</Link> /{" "}
-                      <Link href="/auto?type=same_pixels">{num(data.dupes.groups.same_pixels)}</Link> /{" "}
-                      <Link href="/auto?type=live_motion">{num(data.dupes.groups.live_motion)}</Link>
+                      <Link href="/auto?type=exact">{num(data.dupes.groups.exact)} groups</Link>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Automatic: same picture, different metadata</th>
+                    <td className="n">
+                      <Link href="/auto?type=same_pixels">{num(data.dupes.groups.same_pixels)} groups</Link>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Automatic: same photo, other copies (best quality kept)</th>
+                    <td className="n">
+                      <Link href="/auto?type=same_name">{num(data.dupes.groups.same_name ?? 0)} groups</Link>
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Automatic: Live Photo videos already on your NAS</th>
+                    <td className="n">
+                      <Link href="/auto?type=live_motion">{num(data.dupes.groups.live_motion)} groups</Link>
                     </td>
                   </tr>
                 </tbody>

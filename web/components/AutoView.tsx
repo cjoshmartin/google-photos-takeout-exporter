@@ -16,6 +16,15 @@ const TYPES: { id: GroupType; label: string; about: string }[] = [
     about: "The same image data with different metadata (for example a copy Google re-saved).",
   },
   {
+    id: "same_name",
+    label: "Same photo, other copies",
+    about:
+      "One photo in several copies: the same name apart from a number like (1) and the extension, taken in the same " +
+      "second. The best-quality copy is kept: a real RAW file first (checked by its contents; Google's “RAW” files " +
+      "are often JPEGs), then the most pixels, then lossless (PNG, TIFF) before HEIC before JPEG, then the least " +
+      "compressed.",
+  },
+  {
     id: "live_motion",
     label: "Live Photo videos",
     about: "The video half of a Live Photo whose photo is already on your NAS, with its video.",

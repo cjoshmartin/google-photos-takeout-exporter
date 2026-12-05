@@ -9,9 +9,16 @@ Match types (PLAN.md §2, §19):
                duration (±0.02 s) and the same ContentIdentifier or capture time
   live_motion  the video half of a Live Photo whose still is a duplicate, when the NAS already has a
                video with the same Apple ContentIdentifier (Google sometimes re-wraps MOV as MP4)
-  lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): NEVER automatic, you decide
+  same_name    a look-alike group that is one photo in several copies: every file has the same name once a
+               counter like "(1)", " (2)" or "_1" and the extension are removed, at least one file has the
+               plain name, and all were taken in the same second (e.g. DSC_0398.JPG, DSC_0398(1).JPG and
+               DSC_0398.NEF). Automatic: the best-quality copy is kept.
+  lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike)
 
-Keeper order (your rule): resolution > existing NAS copy > more metadata > original format > oldest.
+Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
+saver returns "RAW" files that are really JPEGs) > more pixels > lossless (PNG, TIFF) > HEIC/AVIF > JPEG >
+other > for lossy formats the larger file (less compressed) > a copy already on the NAS > the plain name
+over a numbered copy > more metadata > older.
 Actions: Takeout loser -> not placed. NAS loser -> quarantine (copied to takeout-work/quarantine, then
 removed from /photo at placement, after a snapshot). Look-alike members -> wait for review.
 """
@@ -20,6 +27,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+from datetime import datetime, timezone
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -33,7 +42,14 @@ from .inventory import connect
 log = logging.getLogger("dedupe")
 LOOK64, LOOK256 = 2, 6
 RAW = {"arw", "nef", "cr2", "cr3", "dng", "orf", "rw2", "raf"}
-FORMAT_RANK = {**{e: 0 for e in RAW}, "heic": 1, "heif": 1, "png": 2, "tif": 2, "tiff": 2}   # jpeg etc: 3
+# exiftool File:FileType of camera RAW formats (detected from the contents, never the name)
+RAW_TYPES = {"NEF", "NRW", "ARW", "SR2", "SRF", "CR2", "CR3", "CRW", "RAF", "ORF", "ORI", "RW2", "RWL", "PEF", "DNG",
+             "SRW", "3FR", "FFF", "IIQ", "X3F", "MRW", "KDC", "DCR", "ERF", "MEF", "MOS", "GPR"}
+# then by how much image data the format keeps: lossless, HEIC/AVIF (10-bit), JPEG (8-bit, lossy), the rest
+FORMAT_RANK = {"TIFF": 1, "PNG": 1, "HEIC": 2, "HEIF": 2, "AVIF": 2, "JPEG": 3}          # anything else: 4
+LOSSY = {"HEIC", "HEIF", "AVIF", "JPEG", "WEBP", "Extended WEBP"}
+COUNTER = re.compile(r"\s?\(\d{1,3}\)$")            # "(1)", " (2)": a copy's counter
+UNDERSCORE_N = re.compile(r"_\d{1,2}$")                # "_1": a counter only if the name without it is there too
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nashash (id INTEGER PRIMARY KEY, xxh3 TEXT NOT NULL);
@@ -127,23 +143,114 @@ def meta_score(f: dict) -> int:
     return int(has_date or g[0]) + int(has_gps or g[1]) + int(has_cam) + int(has_desc or g[2])
 
 
-def keeper_key(k: tuple, f: dict) -> tuple:
+def file_type(f: dict) -> str:
+    return f["probe"].get("File:FileType") or (f.get("ext") or "").upper()
+
+
+def stem_of(f: dict) -> str:
+    name = f["name"].rsplit("/", 1)[-1]
+    return (name.rsplit(".", 1)[0] if "." in name else name).lower()
+
+
+def base_name(f: dict) -> tuple[str, bool]:
+    """('dsc_0398', numbered?) for 'Photos from 2018/DSC_0398(1).JPG' (the "(n)" counter only)."""
+    stem = stem_of(f)
+    base = COUNTER.sub("", stem)
+    return base, base != stem
+
+
+_DTO = re.compile(r"\d{4}:\d\d:\d\d \d\d:\d\d:\d\d")
+_OFS = re.compile(r"([+-])(\d\d):?(\d\d)")
+
+
+def capture_times(k: tuple, f: dict) -> set:
+    """Every way this file's capture second can be compared: ('local', 'YYYY:MM:DD HH:MM:SS') from EXIF,
+    ('utc', seconds) from Google's time (Takeout files) or from EXIF + its time-zone offset."""
+    out = set()
+    p = f["probe"]
+    dto = p.get("EXIF:DateTimeOriginal")
+    if isinstance(dto, str) and _DTO.match(dto) and not dto.startswith("0000"):
+        out.add(("local", dto[:19]))
+        m = _OFS.match(str(p.get("EXIF:OffsetTimeOriginal") or ""))
+        if m:
+            sign = 1 if m.group(1) == "+" else -1
+            local = datetime.strptime(dto[:19], "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            out.add(("utc", int(local.timestamp()) - sign * (int(m.group(2)) * 3600 + int(m.group(3)) * 60)))
+    if k[0] == "item" and f.get("mtime"):
+        out.add(("utc", int(f["mtime"])))
+    return out
+
+
+def quality_key(k: tuple, f: dict, compare_size: bool = True) -> tuple:
+    """Sort key: the best copy first. compare_size=False for groups of identical image data, where a bigger
+    file only means more metadata."""
+    ft = file_type(f)
     w, h = dims(f)
-    return (-(w * h), 0 if k[0] == "nas" else 1, -meta_score(f), FORMAT_RANK.get(f["ext"], 3), f["mtime"] or 0,
-            f["name"])
+    lossy_size = -(f["size"] or 0) if compare_size and ft in LOSSY else 0
+    return (0 if ft in RAW_TYPES else 1, -(w * h), FORMAT_RANK.get(ft, 4), lossy_size,
+            0 if k[0] == "nas" else 1, int(base_name(f)[1]), -meta_score(f), f["mtime"] or 0, f["name"])
 
 
-def why(k: tuple, f: dict, winner: tuple, fw: dict) -> str:
-    a, b = keeper_key(winner, fw), keeper_key(k, f)
+def keeper_key(k: tuple, f: dict) -> tuple:
+    return quality_key(k, f)
+
+
+def same_shot(ks: list, F: dict) -> bool:
+    """One photo in several copies (Google re-saved it, or kept a "(1)" copy), decided automatically:
+    - the same name apart from a counter ("(1)", " (2)"; "_1" only next to the plain name) and the
+      extension, and the plain name is one of them;
+    - taken in the same second (each pair of files agrees on at least one comparable capture time);
+    - files of the same format and resolution only when their sub-second capture times are recorded and
+      identical. Two same-format, same-size files that aren't identical (those were caught as exact /
+      same-pixel duplicates) are usually different shots, e.g. burst frames an importer named
+      "2020-06-06_171256 (1).ARW"; copies Google re-saved keep the camera's sub-second time."""
+    stems = [stem_of(F[k]) for k in ks]
+    bases = []
+    for st in stems:
+        b = COUNTER.sub("", st)
+        if b == st and UNDERSCORE_N.search(st) and UNDERSCORE_N.sub("", st) in stems:
+            b = UNDERSCORE_N.sub("", st)                  # DSC_0779_1 next to DSC_0779
+        bases.append(b)
+    if len(set(bases)) != 1 or bases[0] not in stems:
+        return False
+    times = [capture_times(k, F[k]) for k in ks]
+    if not all(times[i] & times[j] for i in range(len(ks)) for j in range(i + 1, len(ks))):
+        return False
+    forms = [(file_type(F[k]), dims(F[k])) for k in ks]
+    if len(set(forms)) == len(forms):
+        return True
+    # same format and size: a copy only if the camera's sub-second time is recorded and identical on all
+    # (Google's re-saved copies keep it; burst frames in the same second differ or have none)
+    subs = [str(F[k]["probe"].get("EXIF:SubSecTimeOriginal") or "").strip() for k in ks]
+    return all(subs) and len(set(subs)) == 1
+
+
+def _fake_raw_note(f: dict) -> str:
+    """' (this "NEF" is really a JPEG)' when the name promises a RAW the contents aren't."""
+    name_ext = f["name"].rsplit(".", 1)[-1].lower() if "." in f["name"].rsplit("/", 1)[-1] else ""
+    ft = file_type(f)
+    return f' (this "{name_ext.upper()}" is really a {ft})' if name_ext in RAW and ft not in RAW_TYPES else ""
+
+
+def why(k: tuple, f: dict, winner: tuple, fw: dict, compare_size: bool = True) -> str:
+    a, b = quality_key(winner, fw, compare_size), quality_key(k, f, compare_size)
     if a[0] != b[0]:
-        return f"lower resolution ({dims(f)[0]}x{dims(f)[1]} vs {dims(fw)[0]}x{dims(fw)[1]})"
-    if a[1] != b[1]:
-        return "a copy already on the NAS is kept"
-    if a[2] != b[2]:
-        return "less metadata"
-    if a[3] != b[3]:
-        return f"format ({f['ext']} vs {fw['ext']})"
-    return "older copy kept"
+        reason = f"the original RAW ({file_type(fw)}) is kept"
+    elif a[1] != b[1]:
+        reason = f"lower resolution ({dims(f)[0]}x{dims(f)[1]} vs {dims(fw)[0]}x{dims(fw)[1]})"
+    elif a[2] != b[2]:
+        reason = f"keeps less image data ({file_type(f)} vs {file_type(fw)})"
+    elif a[3] != b[3]:
+        reason = f"more compressed ({f['size'] / 1e6:.1f} MB vs {fw['size'] / 1e6:.1f} MB)"
+    elif a[4] != b[4]:
+        reason = "a copy already on the NAS is kept"
+    elif a[5] != b[5]:
+        reason = "numbered copy; the one with the plain name is kept"
+    elif a[6] != b[6]:
+        reason = "less metadata"
+    else:
+        reason = "older copy kept"
+    return reason + _fake_raw_note(f)
 
 
 def ensure_nas_hashes(c, F: dict) -> None:
@@ -276,13 +383,13 @@ def run() -> dict:
     dropped_items: set = set()
     for r, ks in groups.items():
         gid += 1
-        ks.sort(key=lambda k: keeper_key(k, F[k]))
+        ks.sort(key=lambda k: quality_key(k, F[k], compare_size=False))
         win = ks[0]
         c.execute("INSERT INTO dup_group VALUES (?,?,?,NULL)", (gid, gtype[r], "auto"))
         for k in ks:
             keep = int(k == win)
             c.execute("INSERT INTO dup_member (group_id, src, ref, keeper, why) VALUES (?,?,?,?,?)",
-                      (gid, k[0], k[1], keep, None if keep else why(k, F[k], win, F[win])))
+                      (gid, k[0], k[1], keep, None if keep else why(k, F[k], win, F[win], compare_size=False)))
             if not keep:
                 action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
                 if k[0] == "item":
@@ -340,7 +447,7 @@ def run() -> dict:
     for k in luf.p:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
-    pending = 0
+    pending = same = 0
     log.info("%d look-alike pairs in %d groups", len(pairs), sum(len(v) > 1 for v in lgroups.values()))
     for ks in lgroups.values():
         if len(ks) < 2:
@@ -349,6 +456,16 @@ def run() -> dict:
         gid += 1
         key = ",".join(sorted(f"{s}:{r}" for s, r in ks))
         chosen = choices.get(key)
+        if chosen is None and same_shot(ks, F):        # one photo in several copies: keep the best, no review
+            same += 1
+            c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "same_name", "auto", key))
+            for k in ks:
+                keep = int(k == ks[0])
+                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
+                          (gid, k[0], k[1], keep, None if keep else why(k, F[k], ks[0], F[ks[0]]), keep))
+                if not keep:
+                    action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
+            continue
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "decided" if chosen else "pending", key))
         for k in ks:
             keep = int(k == ks[0]) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen)
@@ -372,6 +489,9 @@ def run() -> dict:
     out = {f"{s}:{a}": n for s, a, n in c.execute("SELECT src, action, count(*) FROM decision GROUP BY 1, 2")}
     out.update({f"groups:{t}": n for t, n in c.execute("SELECT type, count(*) FROM dup_group GROUP BY 1")})
     out["lookalike_pending"] = pending
+    out["same_name_auto"] = same
+    log.info("look-alikes: %d groups are one photo in several copies (decided automatically), %d wait for you",
+             same, pending)
     out["degenerate_buckets_skipped"] = big
     out.update({f"live_video:{k}": v for k, v in live.items()})
     return out

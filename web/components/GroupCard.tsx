@@ -23,6 +23,7 @@ export const headingId = (g: Group) => `group-${g.id}`;
 const TYPE_LABEL: Record<Group["type"], string> = {
   exact: "identical files",
   same_pixels: "same picture, different metadata",
+  same_name: "same photo, other copies",
   live_motion: "Live Photo video",
   lookalike: "look-alike",
 };
