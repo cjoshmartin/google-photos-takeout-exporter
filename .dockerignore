@@ -1,0 +1,14 @@
+# The image builds the web app itself; never copy local builds, dependencies or state into it.
+.git
+**/__pycache__
+**/*.pyc
+web/node_modules
+web/.next
+web/out
+web/out.new
+web/out.old
+state
+secrets
+*.zip
+*.bundle
+.DS_Store

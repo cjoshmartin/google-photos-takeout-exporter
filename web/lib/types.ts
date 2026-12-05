@@ -1,0 +1,101 @@
+// Shapes of the Python dashboard's JSON API (src/takeout/dashboard.py).
+
+export type Level = "ok" | "warn" | "bad" | "you";
+
+export type Status = {
+  level: Level;
+  kind: "working" | "stalled" | "waiting" | "error" | "stopped" | "never";
+  stage?: string;
+  minutes?: number;
+  pending?: number;
+  error?: string | null;
+  since?: number | null;
+  progressChanged?: number | null;
+  heartbeat?: number | null;
+  started?: number | null;
+  previousError?: { error: string; time: number | null };
+};
+
+export type StageState = "done" | "active" | "todo";
+
+export type Stage = {
+  id: "extract" | "probe" | "phash" | "dedupe" | "metadata" | "place";
+  label: string;
+  done: number;
+  total: number;
+  state: StageState;
+  unit: "bytes" | "files" | "images" | null;
+  note?: string;
+  files?: number;
+  filesTotal?: number;
+  rate?: number;
+  eta?: number | null;
+};
+
+export type GroupType = "exact" | "same_pixels" | "live_motion" | "lookalike";
+
+export type Progress = {
+  status: Status;
+  stages: Stage[];
+  dupes: {
+    newFromGoogle: number;
+    alreadyOnNas: number;
+    nasToQuarantine: number;
+    lookalikePending: number;
+    groups: Record<GroupType, number>;
+  } | null;
+  disks: { name: string; busy: number }[];
+  freeBytes: number;
+  totalBytes: number;
+  log: string[];
+  now: number;
+};
+
+export type Member = {
+  key: string; // "item:123" (Takeout) or "nas:45" (already in the photo share)
+  name: string;
+  origin: "takeout" | "nas";
+  size: number;
+  w: number | null;
+  h: number | null;
+  date: string | null;
+  live: boolean;
+  video: boolean;
+  why: string | null;
+  keeper: boolean;
+  suggested: boolean;
+};
+
+export type Group = {
+  id: number;
+  key: string; // the sorted member list: names the group across dedupe re-runs
+  type: GroupType;
+  status: "pending" | "decided" | "auto";
+  members: Member[];
+};
+
+export type Counts = { pending: number; decided: number };
+
+export type ReviewResponse = {
+  ready: boolean;
+  show: "pending" | "decided";
+  groups: Group[];
+  counts: Counts;
+  hasMore: boolean;
+};
+
+export type DecideOp = "keep" | "all" | "undo" | "page";
+
+export type DecideResponse = {
+  results: { key: string; ok: boolean; error: string | null; group: Group | null }[];
+  counts: Counts;
+};
+
+export type AutoResponse = {
+  ready: boolean;
+  type: GroupType;
+  groups: Group[];
+  counts: Partial<Record<GroupType, number>>;
+  page: number;
+  hasMore: boolean;
+};

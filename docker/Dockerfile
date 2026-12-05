@@ -1,4 +1,13 @@
 # takeout-app: controller + workers + dashboard. Debian 13 slim, Python 3.12.
+
+# The dashboard's web app (Next.js, static export): built here so the NAS needs no Node.
+FROM node:24.22.2-alpine AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN NEXT_TELEMETRY_DISABLED=1 npm run build
+
 FROM python:3.12-slim-trixie
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
@@ -16,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends perl curl ca-ce
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY src /app/src
+COPY --from=web /web/out /app/web/out
 WORKDIR /app
 ENV PYTHONPATH=/app/src
 CMD ["python", "-m", "takeout.downloader"]

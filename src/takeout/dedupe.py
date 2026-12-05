@@ -397,6 +397,28 @@ def nas_live_videos(c) -> dict[int, list[int]]:
     return {s: videos[k] for k, ss in stills.items() if k in videos for s in ss}
 
 
+def _in(c, sql: str, values: list) -> list:
+    """Run sql with its one `IN ({})` filled for any number of values (SQLite allows 999 per statement)."""
+    out: list = []
+    for i in range(0, len(values), 900):
+        chunk = values[i:i + 900]
+        out += c.execute(sql.format(",".join("?" * len(chunk))), chunk).fetchall()
+    return out
+
+
+_NAS_LIVE: tuple | None = None
+
+
+def _nas_live_cached(c) -> dict[int, list[int]]:
+    """nas_live_videos, kept while the NAS file list is unchanged (the dashboard calls it on every choice)."""
+    global _NAS_LIVE
+    sig = c.execute("SELECT count(*), max(id) FROM nasfile").fetchone()
+    sig = tuple(sig)
+    if _NAS_LIVE is None or _NAS_LIVE[0] != sig:
+        _NAS_LIVE = (sig, nas_live_videos(c))
+    return _NAS_LIVE[1]
+
+
 def follow_live_pairs(c, only_groups: set[int] | None = None) -> dict:
     """Set each Live Photo video's action from its still's decision. Call inside the caller's transaction.
 
@@ -404,15 +426,36 @@ def follow_live_pairs(c, only_groups: set[int] | None = None) -> dict:
     Still set aside -> video set aside as well, unless the photo kept instead has no Live video of its own:
     then this video is the only copy of the motion and it is kept (counted as 'only_motion_copy').
     only_groups: limit to stills in these groups (after a review choice)."""
-    act = {(s, r): (a, g) for s, r, a, g in c.execute("SELECT src, ref, action, group_id FROM decision")}
-    keepers = defaultdict(list)
-    for g, s, r in c.execute("SELECT group_id, src, ref FROM dup_member WHERE keeper=1"):
-        keepers[g].append((s, r))
+    if only_groups is None:                     # whole library (dedupe run)
+        act = {(s, r): (a, g) for s, r, a, g in c.execute("SELECT src, ref, action, group_id FROM decision")}
+        keepers = defaultdict(list)
+        for g, s, r in c.execute("SELECT group_id, src, ref FROM dup_member WHERE keeper=1"):
+            keepers[g].append((s, r))
+        pair_rows = c.execute("SELECT id, pair_key, kind FROM item WHERE pair_key IS NOT NULL").fetchall()
+        nas_pairs = nas_live_videos(c)
+    else:                                       # just these groups (a review choice): milliseconds, not seconds
+        gl = sorted(only_groups)
+        mem = _in(c, "SELECT group_id, src, ref, keeper FROM dup_member WHERE group_id IN ({})", gl)
+        keepers = defaultdict(list)
+        for g, s, r, k in mem:
+            if k:
+                keepers[g].append((s, r))
+        items = sorted({r for _, s, r, _ in mem if s == "item"})
+        pks = sorted({pk for (pk,) in _in(c, "SELECT pair_key FROM item WHERE pair_key IS NOT NULL AND id IN ({})", items)})
+        pair_rows = _in(c, "SELECT id, pair_key, kind FROM item WHERE pair_key IN ({})", pks)
+        all_nas = _nas_live_cached(c)
+        nas_pairs = {r: all_nas[r] for _, s, r, _ in mem if s == "nas" and r in all_nas}
+        want = {("item", i) for i, _, _ in pair_rows} | {("nas", r) for _, s, r, _ in mem if s == "nas"} \
+            | {("nas", v) for vs in nas_pairs.values() for v in vs}
+        act = {}
+        for src in ("item", "nas"):
+            refs = sorted(r for s_, r in want if s_ == src)
+            for s_, r, a, g in _in(c, f"SELECT src, ref, action, group_id FROM decision WHERE src='{src}' AND ref IN ({{}})", refs):
+                act[(s_, r)] = (a, g)
     pairs = defaultdict(lambda: ([], []))
-    for i, pk, kind in c.execute("SELECT id, pair_key, kind FROM item WHERE pair_key IS NOT NULL"):
+    for i, pk, kind in pair_rows:
         pairs[pk][0 if kind == "image" else 1].append(("item", i))
     item_has_video = {s for stills, vids in pairs.values() if vids for s in stills}
-    nas_pairs = nas_live_videos(c)
 
     def has_motion(k) -> bool:
         return k in item_has_video if k[0] == "item" else k[1] in nas_pairs

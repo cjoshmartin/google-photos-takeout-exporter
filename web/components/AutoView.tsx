@@ -1,0 +1,94 @@
+"use client";
+
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { GroupCard } from "@/components/GroupCard";
+import { api, errorText } from "@/lib/api";
+import { num } from "@/lib/format";
+import type { AutoResponse, GroupType } from "@/lib/types";
+
+const TYPES: { id: GroupType; label: string; about: string }[] = [
+  { id: "exact", label: "Identical files", about: "Byte-for-byte the same file. The kept copy is marked." },
+  {
+    id: "same_pixels",
+    label: "Same picture",
+    about: "The same image data with different metadata (for example a copy Google re-saved).",
+  },
+  {
+    id: "live_motion",
+    label: "Live Photo videos",
+    about: "The video half of a Live Photo whose photo is already on your NAS, with its video.",
+  },
+  { id: "lookalike", label: "Look-alikes", about: "Your review decisions, read-only. Change them on the review page." },
+];
+
+export function AutoView() {
+  const params = useSearchParams();
+  const raw = params.get("type");
+  const type: GroupType = TYPES.some((t) => t.id === raw) ? (raw as GroupType) : "exact";
+  const page = Math.max(1, Number(params.get("page") ?? "1") || 1);
+  const [data, setData] = useState<AutoResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const first = useRef(true);
+
+  useEffect(() => {
+    let live = true;
+    setData(null);
+    setError(null);
+    api<AutoResponse>(`/api/auto?type=${type}&page=${page}`)
+      .then((d) => {
+        if (!live) return;
+        setData(d);
+        if (!first.current) heading.current?.focus(); // a tab or page change: start reading at the top
+        first.current = false;
+      })
+      .catch((e) => live && setError(errorText(e)));
+    return () => {
+      live = false;
+    };
+  }, [type, page]);
+
+  const about = TYPES.find((t) => t.id === type)?.about;
+  return (
+    <>
+      <h1 ref={heading} tabIndex={-1}>
+        Automatic duplicates
+      </h1>
+      <nav aria-label="Duplicate types">
+        <ul className="tabs">
+          {TYPES.map((t) => (
+            <li key={t.id}>
+              <Link
+                href={`/auto?type=${t.id}`}
+                className={t.id === type ? "active" : undefined}
+                aria-current={t.id === type ? "page" : undefined}
+              >
+                {t.label}
+                {data?.counts[t.id] != null ? `: ${num(data.counts[t.id] ?? 0)}` : ""}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <p>{about} Nothing here needs you; it's for checking what the program decided.</p>
+      {error && (
+        <div className="notice err" role="alert">
+          {error}
+        </div>
+      )}
+      {!data && !error && <p aria-busy="true">Loading…</p>}
+      {data && !data.ready && <p>The duplicate search hasn&apos;t run yet.</p>}
+      {data && data.ready && data.groups.length === 0 && <p>No groups of this kind.</p>}
+      {data?.groups.map((g) => <GroupCard key={g.key ?? g.id} group={g} view="view" />)}
+      {data && (page > 1 || data.hasMore) && (
+        <nav className="pager" aria-label="Pages">
+          {page > 1 && <Link href={`/auto?type=${type}&page=${page - 1}`}>← Previous page</Link>}
+          <span className="small">Page {page}</span>
+          {data.hasMore && <Link href={`/auto?type=${type}&page=${page + 1}`}>Next page →</Link>}
+        </nav>
+      )}
+    </>
+  );
+}

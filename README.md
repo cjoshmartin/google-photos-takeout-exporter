@@ -30,8 +30,10 @@ to sign in to Google and to approve anything that would change or remove existin
 | Place | **Only after you approve:** snapshot of the photo share, Synology Photos paused, keepers copied to `Google Photos/YYYY/MM/`, NAS duplicates moved to a quarantine folder, undo script written, folder indexed | **Yes** |
 
 Everything is resumable (SQLite state), and notifications go to your phone through a self-hosted
-[ntfy](https://ntfy.sh) server. A dashboard (HTTPS + password) shows progress and the duplicate
-review page.
+[ntfy](https://ntfy.sh) server. A dashboard (HTTPS, sign in once per device) shows live progress and
+the duplicate review, where each group saves on its own in the background so you can keep going. It's
+a Next.js + TypeScript app built to static files and served, with a small JSON API, by the Python
+dashboard; it works with a screen reader (headings per group, labelled controls, spoken results).
 
 ## Requirements
 
@@ -109,7 +111,8 @@ your phone or in the noVNC page, and the download continues.
    image). It stops before placement and notifies you; review duplicates on the dashboard (port
    8765), then run `python -m takeout.place` (with `--dry-run` first).
 
-`tools/deploy.sh` shows how the author deployed from a Mac over SSH.
+`tools/deploy.sh` shows how the author deployed from a Mac over SSH (it builds the web app locally,
+so it needs Node 20.9 or newer there; the Docker image build needs nothing extra).
 
 ## Safety
 
@@ -156,7 +159,8 @@ the browser profile.
 
 | Path | Contents |
 |---|---|
-| `src/takeout/` | Downloader (`downloader.py`, `chromedl.py`, `cdp.py`, `verify.py`), import stages (`inventory.py`, `plan.py`, `sidecars.py`, `extract.py`, `probe.py`, `fixext.py`, `phash.py`, `dedupe.py`, `metadata.py`, `place.py`), runner, dashboard, notifications |
+| `src/takeout/` | Downloader (`downloader.py`, `chromedl.py`, `cdp.py`, `verify.py`), import stages (`inventory.py`, `plan.py`, `sidecars.py`, `extract.py`, `probe.py`, `fixext.py`, `phash.py`, `dedupe.py`, `metadata.py`, `place.py`), runner, dashboard server + JSON API (`dashboard.py`), notifications |
+| `web/` | Dashboard web app: Next.js + TypeScript, static export (`npm ci && npm run build` → `web/out`; the Docker build does this for you) |
 | `agent/` | Root host agent for DSM (allow-listed actions) |
 | `deploy/` | docker-compose project, Chromium policy, example settings |
 | `docker/` | App image (exiftool pinned and checksum-verified) |
