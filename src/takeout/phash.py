@@ -47,7 +47,10 @@ def one(job: tuple[str, int, str]) -> tuple:
     src, ref, path = job
     ext = path.rsplit(".", 1)[-1].lower()
     try:
-        if ext in ("heic", "heif"):
+        with open(path, "rb") as f:
+            head = f.read(12)
+        is_jpeg, is_isobmff = head[:3] == b"\xff\xd8\xff", head[4:8] == b"ftyp"
+        if is_isobmff and ext not in RAW:            # HEIC/HEIF/AVIF, whatever the name says
             hf = pillow_heif.open_heif(path, convert_hdr_to_8bit=True)
             img = hf[hf.primary_index]
             w, h = img.size
@@ -62,7 +65,7 @@ def one(job: tuple[str, int, str]) -> tuple:
             if o in ORIENT:
                 im = im.transpose(ORIENT[o])
             return (src, ref, *_hashes(im), w, h, None)
-        if ext in RAW:
+        if ext in RAW and not is_jpeg:              # a "RAW" that is really a JPEG goes to Pillow below
             data = subprocess.run(["exiftool", "-b", "-JpgFromRaw", "-PreviewImage", path],
                                   capture_output=True, timeout=60).stdout
             if not data:

@@ -143,6 +143,10 @@ the browser profile.
   instead of restarting, waits for disk load to drop, and you can cap the download rate.
 - **Resuming** an interrupted Takeout download from the browser did not count against Google's
   5-download limit in our run (seen once; treat as likely, not guaranteed).
+- **Takeout file extensions can't be trusted.** Google keeps the uploaded name even after converting
+  the file: in our export 16k `.heic`, 3k `.png` and every `.arw`/`.nef`/`.cr2`/`.dng` file was
+  really a JPEG (22k of 74k images). The pipeline renames them from their contents (`fixext` stage,
+  `IMG_1234.HEIC` → `IMG_1234.jpg`) before fingerprinting and writing metadata.
 - **Synology Photos indexes every folder in a share** within seconds, including `@`, `#` and `.`
   folders, so staging and quarantine must live in a different share.
 - More in [`PLAN.md`](PLAN.md) (the full case study with every measurement) and
@@ -152,7 +156,7 @@ the browser profile.
 
 | Path | Contents |
 |---|---|
-| `src/takeout/` | Downloader (`downloader.py`, `chromedl.py`, `cdp.py`, `verify.py`), import stages (`inventory.py`, `plan.py`, `sidecars.py`, `extract.py`, `probe.py`, `phash.py`, `dedupe.py`, `metadata.py`, `place.py`), runner, dashboard, notifications |
+| `src/takeout/` | Downloader (`downloader.py`, `chromedl.py`, `cdp.py`, `verify.py`), import stages (`inventory.py`, `plan.py`, `sidecars.py`, `extract.py`, `probe.py`, `fixext.py`, `phash.py`, `dedupe.py`, `metadata.py`, `place.py`), runner, dashboard, notifications |
 | `agent/` | Root host agent for DSM (allow-listed actions) |
 | `deploy/` | docker-compose project, Chromium policy, example settings |
 | `docker/` | App image (exiftool pinned and checksum-verified) |

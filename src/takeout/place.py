@@ -24,6 +24,7 @@ import xxhash
 
 from .agent import request
 from .extract import STAGING
+from .fixext import family
 from .inventory import WORK, connect
 from .notify import notify
 from .probe import PHOTO_ROOT
@@ -70,9 +71,14 @@ def _file_xxh(p: Path) -> str:
 
 
 def _target_name(fname: str, ext: str) -> str:
-    """Original Takeout name; extensionless/odd files get their real extension."""
-    if "." not in fname or fname.lower().endswith(".fullsizerender"):
+    """Original Takeout name, with the extension that matches the contents: extensionless/odd files
+    get theirs added, and files Google converted but kept the old name of (a JPEG called IMG_1.HEIC)
+    get theirs replaced (IMG_1.jpg)."""
+    base, dot, fext = fname.rpartition(".")
+    if not dot or fname.lower().endswith(".fullsizerender"):
         return f"{fname}.{ext}"
+    if family(fext) != family(ext):
+        return f"{base}.{ext}"
     return fname
 
 
@@ -103,7 +109,7 @@ def plan_destinations(c) -> list[dict]:
             clash = False
             for m, name in zip(members, cand):
                 p = folder / name
-                if str(p) in taken:
+                if str(p).lower() in taken:             # case-insensitive: SMB clients see IMG.jpg = IMG.JPG
                     clash = True
                 elif p.exists() and _file_xxh(p) != _file_xxh(STAGING / m["path"]):
                     clash = True
@@ -111,7 +117,7 @@ def plan_destinations(c) -> list[dict]:
                 break
             n += 1
         for m, name in zip(members, cand):
-            taken.add(str(folder / name))
+            taken.add(str(folder / name).lower())
             out.append({"id": m["id"], "src": str(STAGING / m["path"]), "dest": folder / name})
     return out
 

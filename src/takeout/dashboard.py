@@ -138,6 +138,9 @@ def progress() -> bytes:
     except (OSError, ValueError):
         pass
     done_stages = {r[0] for r in c.execute("SELECT name FROM stage")} if _exists(c, "stage") else set()
+    order = ["plan", "extract", "probe", "fixext", "phash", "dedupe", "metadata"]
+    if st.get("stage") in order:                 # after a restart, later stages run again: not done yet
+        done_stages = set(order[:order.index(st["stage"])])
     now = time.time()
 
     # ----- overall health -------------------------------------------------------------------
@@ -159,7 +162,8 @@ def progress() -> bytes:
         level, head = "warn", f"Running, but no progress for {int(stalled_for // 60)} min."
         sub = "Large files or a busy disk can do this briefly; if it keeps growing something is stuck."
     else:
-        names = {"plan": "planning", "extract": "unzipping", "probe": "reading metadata", "phash": "fingerprinting images",
+        names = {"plan": "planning", "extract": "unzipping", "probe": "reading metadata",
+                 "fixext": "fixing file extensions", "phash": "fingerprinting images",
                  "dedupe": "finding duplicates", "metadata": "writing metadata"}
         level = "ok"
         head = f"Working: {names.get(st.get('stage'), st.get('stage') or 'starting')}"

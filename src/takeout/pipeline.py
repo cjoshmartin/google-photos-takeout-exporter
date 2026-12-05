@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from . import dedupe, extract, metadata, phash, plan, probe
+from . import dedupe, extract, fixext, metadata, phash, plan, probe
 from .inventory import DB_PATH, WORK, connect
 from .notify import notify
 
@@ -25,7 +25,7 @@ log = logging.getLogger("pipeline")
 DASH = " | ".join(f"https://{h.strip()}:8765" for h in os.environ.get("NAS_HOSTS", "").split(",") if h.strip()) \
     or "the dashboard (port 8765)"
 STAGES = [("plan", plan.build), ("extract", extract.extract_all), ("probe", probe.probe_all),
-          ("phash", phash.phash_all), ("dedupe", dedupe.run), ("metadata", metadata.run)]
+          ("fixext", fixext.run), ("phash", phash.phash_all), ("dedupe", dedupe.run), ("metadata", metadata.run)]
 STATUS = WORK / "state" / "pipeline-status.json"
 LOG_FILE = WORK / "state" / "pipeline.log"
 
