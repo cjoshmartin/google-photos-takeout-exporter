@@ -13,7 +13,8 @@ Match types (PLAN.md §2, §19):
                counter like "(1)", " (2)" or "_1" and the extension are removed, at least one file has the
                plain name, and all were taken in the same second (e.g. DSC_0398.JPG, DSC_0398(1).JPG and
                DSC_0398.NEF). Automatic: the best-quality copy is kept.
-  lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike)
+  lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
+               Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
 
 Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
 saver returns "RAW" files that are really JPEGs) > more pixels > lossless (PNG, TIFF) > HEIC/AVIF > JPEG >
@@ -193,6 +194,82 @@ def quality_key(k: tuple, f: dict, compare_size: bool = True) -> tuple:
 
 def keeper_key(k: tuple, f: dict) -> tuple:
     return quality_key(k, f)
+
+
+_FRAME = re.compile(r"^(.*?)(\d+)$")
+_DATE_NAME = re.compile(r"(19|20)\d{6}[_-]?$")         # "IMG_20131219_": the number after it is a time of day
+
+
+def _seconds(k: tuple, f: dict) -> float | None:
+    """Capture time in seconds for ordering frames: the camera's local time (+ sub-seconds) when recorded,
+    else Google's UTC time. Only differences within one camera's sequence are used."""
+    p = f["probe"]
+    dto = p.get("EXIF:DateTimeOriginal")
+    if isinstance(dto, str) and _DTO.match(dto) and not dto.startswith("0000"):
+        t = datetime.strptime(dto[:19], "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        sub = str(p.get("EXIF:SubSecTimeOriginal") or "").strip()
+        return t + (float("0." + sub) if sub.isdigit() else 0.0)
+    if k[0] == "item" and f.get("mtime"):
+        return float(f["mtime"])
+    return None
+
+
+def find_timelapses(F: dict) -> tuple[dict, list]:
+    """Frames of time-lapse sequences: {file key: (sequence id, frame number)} and a summary per sequence.
+
+    A sequence is one camera's photos with one name prefix (GoPro "G0042542" -> "g" + 42542, intervalometer
+    "DSC_0101" -> "dsc_" + 101) in frame-number order, split where the numbering jumps (> 3) or the gap is
+    over 15 minutes. It's a time-lapse when it has 5+ frames over more than 15 s, whose typical (median)
+    interval is at least 1 s and 90% of the intervals match it: within ±1 s when the camera records whole seconds (GoPro), else
+    within ±0.15 s or ±10%. Faster time-lapses (GoPro 0.5 s: two frames per whole second) count when the
+    run averages 0.4-1 s per frame with no pause over 2 s for more than 15 s: a burst is over within ~3 s.
+    Bursts and continuous shooting don't qualify (frames well under 0.4 s apart, or bursts separated by
+    pauses), nor do a few photos taken by hand one after another (not that regular, or over within
+    seconds). Names with a date and time ("IMG_20131219_150413") have no frame counter and are left out. Copies of one frame ("(1)", or the same name in
+    Takeout and on the NAS) share its frame number and stay comparable."""
+    frames: dict = defaultdict(lambda: defaultdict(list))         # (model, prefix) -> number -> [(t, sub, key)]
+    for k, f in F.items():
+        if f["kind"] != "image":
+            continue
+        m = _FRAME.match(COUNTER.sub("", stem_of(f)))
+        t = _seconds(k, f)
+        if not m or t is None or len(m.group(2)) < 3 or _DATE_NAME.search(m.group(1)):
+            continue                                               # need a real frame counter, not a time
+        model = str(f["probe"].get("EXIF:Model") or "").strip().lower()
+        if not model:                                              # one camera's numbering only
+            continue
+        has_sub = str(f["probe"].get("EXIF:SubSecTimeOriginal") or "").strip().isdigit()
+        frames[(model, m.group(1))][int(m.group(2))].append((t, has_sub, k))
+    member: dict = {}
+    summary: list = []
+    for (model, prefix), nums in frames.items():
+        seq = sorted((n, min(t for t, _, _ in v), [k for _, _, k in v], all(s for _, s, _ in v)) for n, v in nums.items())
+        runs, cur = [], [seq[0]]
+        for prev, nxt in zip(seq, seq[1:]):
+            if 0 < nxt[0] - prev[0] <= 3 and 0 <= nxt[1] - prev[1] <= 900:
+                cur.append(nxt)
+            else:
+                runs.append(cur)
+                cur = [nxt]
+        runs.append(cur)
+        for run in runs:
+            if len(run) < 5:
+                continue
+            span = run[-1][1] - run[0][1]
+            per = [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(run, run[1:])]   # seconds per frame number
+            med = sorted(per)[len(per) // 2]
+            tol = max(0.15, 0.1 * med) if all(r[3] for r in run) else max(1.0, 0.1 * med)
+            regular = sum(abs(x - med) <= tol for x in per) >= 0.9 * len(per)
+            avg = span / (run[-1][0] - run[0][0])                  # seconds per frame over the whole run
+            fast = 0.4 <= avg < 1.0 and max(per) <= 2.0            # e.g. GoPro 0.5 s: 2 frames every second
+            if span > 15 and ((med >= 1.0 and regular) or fast):
+                sid = len(summary)
+                summary.append({"camera": model, "first": f"{prefix}{run[0][0]}", "frames": len(run),
+                                "interval": round(med, 1), "minutes": round(span / 60, 1)})
+                for n, _, keys, _ in run:
+                    for k in keys:
+                        member[k] = (sid, n)
+    return member, summary
 
 
 def same_shot(ks: list, F: dict) -> bool:
@@ -421,6 +498,9 @@ def run() -> dict:
     c.execute("UPDATE dup_member SET suggested=keeper")      # automatic groups: the pick is the choice
     log.info("looking for look-alikes")
     # 5. look-alikes (review only)
+    tl, tl_seqs = find_timelapses(F)
+    log.info("time-lapses: %d sequences, %d frames (frames of one time-lapse are never look-alikes)",
+             len(tl_seqs), len(tl))
     imgs = [(k, f) for k, f in F.items() if f["kind"] == "image" and f.get("h64") and k not in action]
     buckets = defaultdict(list)
     for k, f in imgs:
@@ -429,6 +509,7 @@ def run() -> dict:
             buckets[(i, h[i * 4:(i + 1) * 4])].append(k)
     pairs = set()
     big = 0
+    tl_skipped: set = set()
     for ks in buckets.values():
         if len(ks) > 400:                     # degenerate hashes (blank/black frames): skip, too noisy
             big += 1
@@ -437,6 +518,10 @@ def run() -> dict:
             for b in ks[i + 1:]:
                 if a in uf.p and b in uf.p and uf.find(a) == uf.find(b):
                     continue                  # already one automatic group
+                ta, tb = tl.get(a), tl.get(b)
+                if ta and tb and ta[0] == tb[0] and ta[1] != tb[1]:
+                    tl_skipped.add((min(a, b), max(a, b)))   # two frames of one time-lapse: not duplicates
+                    continue
                 # NAS-vs-NAS look-alikes are included too: the whole of /photo is deduped
                 if _hamming(F[a]["h64"], F[b]["h64"]) <= LOOK64 and _hamming(F[a]["h256"], F[b]["h256"]) <= LOOK256:
                     pairs.add((min(a, b), max(a, b)))
@@ -448,7 +533,8 @@ def run() -> dict:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
     pending = same = 0
-    log.info("%d look-alike pairs in %d groups", len(pairs), sum(len(v) > 1 for v in lgroups.values()))
+    log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs left out)", len(pairs),
+             sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped))
     for ks in lgroups.values():
         if len(ks) < 2:
             continue
@@ -490,6 +576,8 @@ def run() -> dict:
     out.update({f"groups:{t}": n for t, n in c.execute("SELECT type, count(*) FROM dup_group GROUP BY 1")})
     out["lookalike_pending"] = pending
     out["same_name_auto"] = same
+    out["timelapse_sequences"] = len(tl_seqs)
+    out["timelapse_frames"] = len(tl)
     log.info("look-alikes: %d groups are one photo in several copies (decided automatically), %d wait for you",
              same, pending)
     out["degenerate_buckets_skipped"] = big
