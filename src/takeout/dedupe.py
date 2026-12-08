@@ -264,6 +264,13 @@ def capture_times(k: tuple, f: dict) -> set:
     return out
 
 
+def same_second(ta: set, tb: set) -> bool:
+    """Taken in the same second: the camera's own times agree when both files have one (Google's time alone
+    can be an upload time shared by a whole batch), else any comparable time agrees."""
+    la, lb = {t for t in ta if t[0] == "local"}, {t for t in tb if t[0] == "local"}
+    return bool(la & lb) if la and lb else bool(ta & tb)
+
+
 def quality_key(k: tuple, f: dict, compare_size: bool = True) -> tuple:
     """Sort key: the best copy first. compare_size=False for groups of identical image data, where a bigger
     file only means more metadata."""
@@ -345,6 +352,20 @@ def same_exposure(ks: list, F: dict) -> bool:
             return False
         ratios.append(max(w, h) / min(w, h))
     return max(ratios) - min(ratios) <= 0.01        # same picture, only resized (a crop would change the ratio)
+
+
+def shot_key(f: dict) -> tuple | None:
+    """(camera, camera number, camera second) for a camera-numbered photo (IMG_1234, DSC_0653, not a
+    date-time name or a timestamp), else None. A camera gives a number to one shot only."""
+    p = f["probe"]
+    model, dto = p.get("EXIF:Model"), p.get("EXIF:DateTimeOriginal")
+    if not model or not (isinstance(dto, str) and _DTO.match(dto)) or dto.startswith("0000"):
+        return None
+    b = base_name(f)[0]
+    m = _FRAME.match(b)
+    if not m or len(m.group(2)) < 3 or _DATETIME_NAME.search(b) or re.fullmatch(r"1\d{12}", b):
+        return None
+    return str(model), b, dto[:19]
 
 
 def gopro_sequence(a: tuple, b: tuple, F: dict) -> bool:
@@ -467,7 +488,7 @@ def same_shot(ks: list, F: dict) -> bool:
     if len(set(bases)) != 1 or bases[0] not in stems:
         return False
     times = [capture_times(k, F[k]) for k in ks]
-    if not all(times[i] & times[j] for i in range(len(ks)) for j in range(i + 1, len(ks))):
+    if not all(same_second(times[i], times[j]) for i in range(len(ks)) for j in range(i + 1, len(ks))):
         return False
     forms = [(file_type(F[k]), dims(F[k])) for k in ks]
     if len(set(forms)) == len(forms):
@@ -718,6 +739,22 @@ def run() -> dict:
                 # NAS-vs-NAS look-alikes are included too: the whole of /photo is deduped
                 if _hamming(F[a]["h64"], F[b]["h64"]) <= LOOK64 and _hamming(F[a]["h256"], F[b]["h256"]) <= LOOK256:
                     pairs.add((min(a, b), max(a, b)))
+    # one shot, whatever the fingerprint says (a RAW beside its JPEG, a crop, a re-save): the same camera, the
+    # same camera number and the same second on the camera's clock. Not across a choice you've saved.
+    by_shot = defaultdict(list)
+    for k, f in imgs:
+        if (sk := shot_key(f)):
+            by_shot[sk].append(k)
+    shot_pairs = 0
+    for ks in by_shot.values():
+        for a in ks[1:]:
+            b = ks[0]
+            if decided_in.get(a) != decided_in.get(b):
+                continue
+            if (min(a, b), max(a, b)) not in pairs:
+                pairs.add((min(a, b), max(a, b)))
+                shot_pairs += 1
+    log.info("%d more pairs: one shot by camera, camera number and second", shot_pairs)
     luf = UF()
     for a, b in pairs:
         luf.union(a, b)
