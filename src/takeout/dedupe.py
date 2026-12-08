@@ -437,10 +437,11 @@ def same_shot(ks: list, F: dict) -> bool:
     - the same name apart from a counter ("(1)", " (2)"; "_1" only next to the plain name) and the
       extension, and the plain name is one of them;
     - taken in the same second (each pair of files agrees on at least one comparable capture time);
-    - files of the same format and resolution only when their sub-second capture times are recorded and
-      identical. Two same-format, same-size files that aren't identical (those were caught as exact /
-      same-pixel duplicates) are usually different shots, e.g. burst frames an importer named
-      "2020-06-06_171256 (1).ARW"; copies Google re-saved keep the camera's sub-second time."""
+    - files of the same format and resolution: when the name is a date and time ("2020-06-06_171256 (1).ARW",
+      an importer's name for burst frames, every frame of a second gets it), only if their sub-second capture
+      times are recorded and identical. A camera's own number (IMG_9854, DSC_0653) is never given to two
+      shots, so there the same name in the same second is one moment: an iPhone's HDR and normal versions
+      (sub-seconds differ), a screenshot saved twice, a copy Google re-saved. The best quality is kept."""
     stems = [stem_of(F[k]) for k in ks]
     bases = []
     for st in stems:
@@ -456,10 +457,16 @@ def same_shot(ks: list, F: dict) -> bool:
     forms = [(file_type(F[k]), dims(F[k])) for k in ks]
     if len(set(forms)) == len(forms):
         return True
-    # same format and size: a copy only if the camera's sub-second time is recorded and identical on all
+    if not _DATETIME_NAME.search(bases[0]):
+        return True                                    # a camera number: one moment
+    # a date-time name: a copy only if the camera's sub-second time is recorded and identical on all
     # (Google's re-saved copies keep it; burst frames in the same second differ or have none)
     subs = [str(F[k]["probe"].get("EXIF:SubSecTimeOriginal") or "").strip() for k in ks]
     return all(subs) and len(set(subs)) == 1
+
+
+# a date and time in a name (2020-06-06_171256, IMG_20140817_170346, PXL_20210221_194212264, Screenshot_2019-...)
+_DATETIME_NAME = re.compile(r"(19|20)\d\d[-_.]?\d\d[-_.]?\d\d[ _.t-]?\d\d[-_.:]?\d\d[-_.:]?\d\d", re.I)
 
 
 def _fake_raw_note(f: dict) -> str:
