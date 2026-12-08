@@ -168,6 +168,45 @@ export function ReviewView() {
 
   const lastId = items.length ? items[items.length - 1]!.group.id : cursor;
 
+  /** Move to a group's heading (or the next-page button) and bring it into view: you asked to go on. */
+  const goTo = (id: string) => {
+    const el = document.getElementById(id);
+    if (!el) return false;
+    el.focus({ preventScroll: true });
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+    return true;
+  };
+
+  // Ctrl+Enter (Cmd+Enter on a Mac): save the group you're in as ticked and go to the next waiting one.
+  // A modifier combination, so screen readers pass it through in browse mode too.
+  useEffect(() => {
+    if (show !== "pending") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      if (e.repeat) return; // holding the keys down must not save group after group
+      const section = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("section[data-key]");
+      const here = section ? items.find((it) => it.group.key === section.dataset.key) : undefined;
+      const nextId = here ? nextChoosable(here.group.key, items) : choosable[0] ? headingId(choosable[0].group) : null;
+      const goOn = () => {
+        if (nextId && goTo(nextId)) return;
+        if (hasMore && goTo("show-next")) announce("That was the last group waiting on this page.");
+        else announce("No more groups waiting on this page.");
+      };
+      if (!here || here.view !== "choose" || here.busyLabel) {
+        // not inside a group that can be saved: only move on, never save a group you aren't on
+        if (here) announce(`Group ${here.group.id} is ${here.busyLabel ? "still saving" : "already saved"}.`);
+        goOn();
+        return;
+      }
+      onKeep(here); // with nothing ticked this only shows "tick at least one…", and you stay on the group
+      if (here.checked.length > 0) goOn();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  });
+
   return (
     <>
       <h1 ref={listTop} tabIndex={-1}>
@@ -193,6 +232,7 @@ export function ReviewView() {
       </nav>
 
       {show === "pending" ? (
+        <>
         <p>
           The suggested keeper is ticked (resolution, then the NAS copy, then metadata, then format). Change the
           ticks if you disagree. Burst shots can
@@ -200,6 +240,11 @@ export function ReviewView() {
           you can move on while earlier ones are still saving. Photos set aside aren't deleted: NAS photos go to
           quarantine, Google copies are simply not copied in. A Live Photo&apos;s video always goes with its photo.
         </p>
+        <p>
+          <b>Shortcut:</b> <kbd>Ctrl</kbd>+<kbd>Enter</kbd> (<kbd>⌘</kbd>+<kbd>Enter</kbd> on a Mac) saves the group
+          you&apos;re in as ticked and moves to the next waiting group.
+        </p>
+        </>
       ) : (
         <p>
           Groups you&apos;ve decided. <b>Undo</b> puts a group back on the waiting list; that works until its files have
@@ -251,7 +296,7 @@ export function ReviewView() {
       {(hasMore || cursor > 0) && (
         <div className="pager">
           {hasMore && (
-            <button type="button" className="primary" onClick={() => void load(lastId, true)} disabled={loading}>
+            <button id="show-next" type="button" className="primary" onClick={() => void load(lastId, true)} disabled={loading}>
               Show the next groups
             </button>
           )}

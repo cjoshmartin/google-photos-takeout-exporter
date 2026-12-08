@@ -166,7 +166,13 @@ export function GroupCard(p: CardProps) {
         <div className="actions">
           {view === "choose" && (
             <>
-              <button type="button" className="primary" aria-disabled={busy || undefined} onClick={guard(p.onKeep)}>
+              <button
+                type="button"
+                className="primary"
+                aria-disabled={busy || undefined}
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+                onClick={guard(p.onKeep)}
+              >
                 Keep checked, set the rest aside{forGroup}
               </button>
               <button type="button" aria-disabled={busy || undefined} onClick={guard(p.onAll)}>

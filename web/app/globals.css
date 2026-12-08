@@ -114,7 +114,9 @@ pre.log { font-size: 12.5px; white-space: pre-wrap; word-break: break-word; marg
 /* duplicate groups */
 .group { position: relative; }
 .group .gh { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; }
-.group .gh h2 { margin: 0; }
+.group .gh h2 { margin: 0; scroll-margin-top: 16px; }
+#show-next { scroll-margin-top: 16px; }
+kbd { font: 12.5px ui-monospace, monospace; padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--card); }
 .group.busy .grid { opacity: 0.55; }
 .group.saved .grid { opacity: 0.7; }
 .group.saved { border-color: var(--keep); }
