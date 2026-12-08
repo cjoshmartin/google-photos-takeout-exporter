@@ -973,7 +973,7 @@ def run() -> dict:
 
 def relocations(c, only_group: int | None = None) -> list[dict]:
     """For each duplicate group where a file in one of your folders is set aside (quarantine) and nothing kept is
-    in that folder: the kept file with the most pixels goes into that folder, under the set-aside file's name
+    in that folder: the kept file with the most pixels goes into that folder (unless it is already in another of your folders), under the set-aside file's name
     with its own extension. One per group (the folder of the largest set-aside file). Only files that will be
     placed (Takeout) or are kept (NAS) move. Returns [{group, src, ref, ext, replaces, replaced_path, folder, stem}]."""
     where = "" if only_group is None else f" WHERE m.group_id={int(only_group)}"
@@ -999,6 +999,8 @@ def relocations(c, only_group: int | None = None) -> list[dict]:
         if any(r["src"] == "nas" and user_folder(r["path"]) == folder for r in kept):
             continue                                   # the folder still has the photo
         win = max(kept, key=lambda r: (px(r), r["src"] == "item"))
+        if win["src"] == "nas" and user_folder(win["path"]):
+            continue                                   # the best copy is already in another of your folders
         name = os.path.basename(target["path"])
         out.append({"group": g, "src": win["src"], "ref": win["ref"], "ext": win["iext"] or win["next"],
                     "replaces": target["ref"], "replaced_path": target["path"], "folder": folder,
