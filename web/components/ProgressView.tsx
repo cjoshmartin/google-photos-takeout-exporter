@@ -221,6 +221,12 @@ export function ProgressView() {
                     </td>
                   </tr>
                   <tr>
+                    <th scope="row">Automatic: one exposure in several sizes (best quality kept)</th>
+                    <td className="n">
+                      <Link href="/auto?type=same_exposure">{num(data.dupes.groups.same_exposure ?? 0)} groups</Link>
+                    </td>
+                  </tr>
+                  <tr>
                     <th scope="row">Automatic: Live Photo videos already on your NAS</th>
                     <td className="n">
                       <Link href="/auto?type=live_motion">{num(data.dupes.groups.live_motion)} groups</Link>

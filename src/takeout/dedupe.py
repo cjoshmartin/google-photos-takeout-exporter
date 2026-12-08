@@ -22,6 +22,10 @@ Match types (PLAN.md §2, §19):
                of it: "-edited", "_CS_Medium"/"-Large"/"_Thumb", a 13-digit number (1411338168473) or a random name
                (cplA..., a UUID). Automatic: the highest quality is kept (a real RAW, then the most pixels); on a
                tie the original name wins. Several originals that aren't one shot: you decide.
+  same_exposure  a look-alike group that is one exposure in several sizes: every file with a capture time has the
+               same camera and the same time to the hundredth of a second (EXIF SubSecTimeOriginal; burst shots always
+               differ there), files without one have the identical fingerprint, and all have the same aspect ratio.
+               Automatic: the highest quality is kept.
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
 
@@ -283,6 +287,30 @@ _RENAMED = [re.compile(p, re.I) for p in (
 def renamed(f: dict) -> bool:
     """Not the photo's original name: an edit, a resized export, a timestamp or a random name."""
     return any(p.search(stem_of(f)) for p in _RENAMED)
+
+
+def same_exposure(ks: list, F: dict) -> bool:
+    """One exposure in several sizes (see same_exposure in the module docstring)."""
+    def shot(k):
+        p = F[k]["probe"]
+        d = p.get("EXIF:DateTimeOriginal")
+        if not (isinstance(d, str) and _DTO.match(d) and not d.startswith("0000")):
+            return None
+        return d[:19], str(p.get("EXIF:SubSecTimeOriginal") or "").strip(), p.get("EXIF:Model")
+    shots = {k: shot(k) for k in ks}
+    timed = {s for s in shots.values() if s}
+    if len(timed) != 1 or not next(iter(timed))[1]:
+        return False                                   # different moments, or no hundredths to tell bursts apart
+    prints = {F[k]["h64"] for k in ks if shots[k]}
+    if any(not shots[k] and F[k]["h64"] not in prints for k in ks):
+        return False
+    ratios = []
+    for k in ks:
+        w, h = dims(F[k])
+        if not w or not h:
+            return False
+        ratios.append(max(w, h) / min(w, h))
+    return max(ratios) - min(ratios) <= 0.01        # same picture, only resized (a crop would change the ratio)
 
 
 _IPHONE_NAME = re.compile(r"^img_\d{4}$")
@@ -631,7 +659,7 @@ def run() -> dict:
     for k in luf.p:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
-    pending = same = kept_only = tl_copies = snaps = originals = 0
+    pending = same = kept_only = tl_copies = snaps = originals = exposures = 0
     log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs left out)", len(pairs),
              sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped))
     for ks in lgroups.values():
@@ -698,6 +726,17 @@ def run() -> dict:
                         action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
                 continue
             ks.sort(key=by_quality)                    # several different shots: you decide
+        if chosen is None and same_exposure(ks, F):   # one exposure in several sizes: the highest quality is kept
+            exposures += 1
+            ks.sort(key=by_quality)
+            c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "same_exposure", "auto", key))
+            for k in ks:
+                keep = int(k == ks[0] or always_kept(k, F[k]))
+                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
+                          (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]), keep))
+                if not keep:
+                    action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
+            continue
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
             fixed = always_kept(k, F[k])
@@ -730,11 +769,12 @@ def run() -> dict:
     out["timelapse_copy_auto"] = tl_copies
     out["snapchat_auto"] = snaps
     out["original_name_auto"] = originals
+    out["same_exposure_auto"] = exposures
     out["timelapse_sequences"] = len(tl_seqs)
     out["timelapse_frames"] = len(tl)
     log.info("look-alikes: %d groups are one photo in several copies, %d a time-lapse frame with its iPhone copy and "
-             "%d a Snapchat photo with copies, %d an original with renamed versions (decided automatically), %d wait for you",
-             same, tl_copies, snaps, originals, pending)
+             "%d a Snapchat photo with copies, %d an original with renamed versions, %d one exposure in several sizes "
+             "(decided automatically), %d wait for you", same, tl_copies, snaps, originals, exposures, pending)
     out["degenerate_buckets_skipped"] = big
     out["keep_folders"] = {"folders": KEEP_FOLDERS, "files": len(kept_nas_ids(c)), "lookalike_groups_skipped": kept_only,
                            "forced_after_live": forced}

@@ -32,7 +32,7 @@ export type Stage = {
   eta?: number | null;
 };
 
-export type GroupType = "exact" | "same_pixels" | "same_name" | "timelapse_copy" | "snapchat" | "original_name" | "live_motion" | "lookalike";
+export type GroupType = "exact" | "same_pixels" | "same_name" | "timelapse_copy" | "snapchat" | "original_name" | "same_exposure" | "live_motion" | "lookalike";
 
 export type Progress = {
   status: Status;

@@ -49,6 +49,14 @@ const TYPES: { id: GroupType; label: string; about: string }[] = [
       "kept (a real RAW, then the most pixels); when copies are equally good, the original name wins.",
   },
   {
+    id: "same_exposure",
+    label: "Same exposure",
+    about:
+      "One photo in several sizes: the same camera and capture time to the hundredth of a second (burst shots " +
+      "always differ there) and the same shape, only resized. The highest quality is kept: a real RAW, then the " +
+      "most pixels, then the least compressed.",
+  },
+  {
     id: "live_motion",
     label: "Live Photo videos",
     about: "The video half of a Live Photo whose photo is already on your NAS, with its video.",
