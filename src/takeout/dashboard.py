@@ -10,7 +10,7 @@ API (JSON; every route except /api/login and /api/session needs a signed-in sess
   POST /api/decide  {op, key, keep[]} | {op: "page", groups: [{key, keep[]}]}   op: keep | all | none | undo | page
                     (none = Delete all: no photo of the group is kept)
   GET  /api/auto?type=exact|same_pixels|same_name|timelapse_copy|snapchat|original_name|same_exposure|live_motion|lookalike&page=N
-  GET  /thumb/<src:ref>, /full/<src:ref> images (thumbnails: 360 px WebP, made ahead of time by a background
+  GET  /thumb/<src:ref>, /preview/<src:ref> (1600 px WebP, made when first opened), /full/<src:ref> images (thumbnails: 360 px WebP, made ahead of time by a background
                                          worker in review order; cached by the browser for 30 days)
 Everything else is a file of the web app. Its pages hold no data; they redirect to /login when signed out.
 
@@ -52,6 +52,8 @@ PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 PAGE_SIZE = 20
 THUMB_PX = 360          # longest side; cards show images at most 240 x 180 CSS px
 THUMB_Q = 60            # WebP quality: small files, still clean at card size
+PREVIEW_PX = 1600       # the large preview opened over the review page
+PREVIEW_Q = 82
 SESSION_DAYS = 30
 COOKIE = "takeout_session"
 STALL_MIN = 15          # no progress for this long while running -> amber
@@ -418,17 +420,23 @@ def _raw_preview(path: str) -> bytes | None:
         return None
 
 
-def _thumb_path(src: str, ref: int) -> Path:
-    return THUMBS / f"{src}-{int(ref)}.webp"
+def _thumb_path(src: str, ref: int, px: int = THUMB_PX) -> Path:
+    return THUMBS / (f"{src}-{int(ref)}.webp" if px == THUMB_PX else f"{src}-{int(ref)}.p{px}.webp")
 
 
 _gen_guard = threading.Lock()
 _gen_locks: dict[str, threading.Lock] = {}
 _gen_slots = threading.BoundedSemaphore(2)      # thumbnails made for page requests at once; the background
-                                                # worker makes one at a time on its own (memory: 512 MB cap)
+                                                # worker makes one at a time on its own (memory: 1 GB cap)
+_preview_slot = threading.BoundedSemaphore(1)   # large previews decode whole HEICs (24 MP: ~75 MB): one at a time
 
 
-ORIENT = {2: 0, 3: 3, 4: 1, 5: 4, 6: 5, 7: 6, 8: 2}    # EXIF orientation -> PIL transpose method
+ORIENT = {2: 0, 3: 3, 4: 1, 5: 5, 6: 4, 7: 6, 8: 2}    # EXIF orientation -> PIL transpose method (as ImageOps.exif_transpose)
+try:
+    import ctypes
+    _LIBC = ctypes.CDLL("libc.so.6")
+except (OSError, ImportError):
+    _LIBC = None
 
 
 def _heif_preview(path: str):
@@ -448,10 +456,11 @@ def _heif_preview(path: str):
     return im.transpose(ORIENT[o]) if o in ORIENT else im
 
 
-def _render_thumb(path: str) -> bytes | None:
-    from PIL import Image, ImageOps
+def _render_thumb(path: str, px: int = THUMB_PX, q: int = THUMB_Q) -> bytes | None:
+    from PIL import Image
     import pillow_heif
     pillow_heif.register_heif_opener()
+    pillow_heif.options.DECODE_THREADS = 1      # fewer decode buffers at once (a 24 MP HEIC still takes ~380 MB)
     with open(path, "rb") as f:
         head = f.read(12)
     is_jpeg = head[:3] == b"\xff\xd8\xff"
@@ -460,34 +469,44 @@ def _render_thumb(path: str) -> bytes | None:
             pv = _heif_preview(path)
         except Exception:  # noqa: BLE001  (not a HEIF pillow_heif understands: decode it the normal way)
             pv = None
-        if pv is not None:
+        if pv is not None and max(pv.size) >= px:
             pv = pv.convert("RGB")
-            pv.thumbnail((THUMB_PX, THUMB_PX), Image.Resampling.BILINEAR)
+            pv.thumbnail((px, px), Image.Resampling.BILINEAR)
             b = io.BytesIO()
-            pv.save(b, "WEBP", quality=THUMB_Q, method=4)
+            pv.save(b, "WEBP", quality=q, method=4)
             return b.getvalue()
     data = _raw_preview(path) if path.rsplit(".", 1)[-1].lower() in RAW and not is_jpeg else None
-    with Image.open(io.BytesIO(data) if data else path) as im:
-        # decode at 1/2 .. 1/8 size (JPEG and MPO, the multi-picture JPEG many cameras and iPhones write;
-        # other formats ignore it): a 27 MP camera JPEG took 321 MB decoded in full, ~15 MB this way
-        im.draft("RGB", (THUMB_PX, THUMB_PX))
-        im = ImageOps.exif_transpose(im).convert("RGB")
-        im.thumbnail((THUMB_PX, THUMB_PX), Image.Resampling.BILINEAR, reducing_gap=2.0)
-        b = io.BytesIO()
-        im.save(b, "WEBP", quality=THUMB_Q, method=4)
-        return b.getvalue()
+    try:
+        with Image.open(io.BytesIO(data) if data else path) as im:
+            # decode at 1/2 .. 1/8 size (JPEG and MPO, the multi-picture JPEG many cameras and iPhones write;
+            # other formats ignore it): a 27 MP camera JPEG took 321 MB decoded in full, ~15 MB this way
+            im.draft("RGB", (px, px))
+            o = im.getexif().get(0x0112, 1)
+            # shrink first, then turn upright: turning the full image first made a second full-size copy
+            # (a 24 MP HEIC, which can't be decoded smaller: ~72 MB more)
+            im.thumbnail((px, px), Image.Resampling.BILINEAR if px == THUMB_PX else Image.Resampling.LANCZOS,
+                         reducing_gap=2.0)
+            out = im if im.mode == "RGB" else im.convert("RGB")
+            if o in ORIENT:
+                out = out.transpose(ORIENT[o])
+            b = io.BytesIO()
+            out.save(b, "WEBP", quality=q, method=4)
+            return b.getvalue()
+    finally:
+        if px != THUMB_PX and _LIBC:
+            _LIBC.malloc_trim(0)                       # give the big decode buffers back to the system
 
 
-def make_thumb(src: str, ref: int, wait: bool = True, background: bool = False) -> bytes | None:
-    """The thumbnail, made once and kept in THUMBS. A file that can't be shown (a video, a broken image)
-    leaves a .none marker so it isn't tried again."""
-    out = _thumb_path(src, ref)
+def make_thumb(src: str, ref: int, wait: bool = True, background: bool = False, px: int = THUMB_PX) -> bytes | None:
+    """The thumbnail (or, px=PREVIEW_PX, the large preview), made once and kept in THUMBS. A file that can't be
+    shown (a video, a broken image) leaves a .none marker so it isn't tried again."""
+    out = _thumb_path(src, ref, px)
     if out.exists():
         return out.read_bytes()
     none = out.with_suffix(".none")
     if none.exists():
         return None
-    key = f"{src}:{ref}"
+    key = f"{src}:{ref}:{px}"
     with _gen_guard:
         lock = _gen_locks.setdefault(key, threading.Lock())
     if not lock.acquire(blocking=wait):
@@ -495,8 +514,9 @@ def make_thumb(src: str, ref: int, wait: bool = True, background: bool = False) 
     try:
         if out.exists():                             # made while we waited
             return out.read_bytes()
-        if not background:
-            _gen_slots.acquire()
+        slot = _preview_slot if px != THUMB_PX else None if background else _gen_slots
+        if slot:
+            slot.acquire()
         try:
             conn = db()
             try:
@@ -504,12 +524,13 @@ def make_thumb(src: str, ref: int, wait: bool = True, background: bool = False) 
             finally:
                 conn.close()
             try:
-                b = None if info.get("video") else _render_thumb(info["path"])
+                b = None if info.get("video") else _render_thumb(
+                    info["path"], px, THUMB_Q if px == THUMB_PX else PREVIEW_Q)
             except Exception:  # noqa: BLE001  (unreadable files just get no thumbnail)
                 b = None
         finally:
-            if not background:
-                _gen_slots.release()
+            if slot:
+                slot.release()
         THUMBS.mkdir(parents=True, exist_ok=True)
         if b is None:
             none.touch()
@@ -527,6 +548,11 @@ def make_thumb(src: str, ref: int, wait: bool = True, background: bool = False) 
 def thumb(key: str) -> bytes | None:
     src, ref = key.split(":")
     return make_thumb(src, int(ref))
+
+
+def preview(key: str) -> bytes | None:
+    src, ref = key.split(":")
+    return make_thumb(src, int(ref), px=PREVIEW_PX)
 
 
 # ----- thumbnails made ahead of time -------------------------------------------------------------------
@@ -642,7 +668,7 @@ def _is_asset(p: str) -> bool:
     """The web app's own files: hold no data, so they're served signed in or not."""
     if p.startswith("/_next/") or p in PUBLIC_PAGES:
         return True
-    return not p.startswith(("/thumb/", "/full/", "/api/")) and "." in p.rsplit("/", 1)[-1]
+    return not p.startswith(("/thumb/", "/preview/", "/full/", "/api/")) and "." in p.rsplit("/", 1)[-1]
 
 
 class H(BaseHTTPRequestHandler):
@@ -766,12 +792,12 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"error": "not found"}, 404)
             except sqlite3.Error as e:
                 return self._json({"error": f"The database is busy ({e}). Try again in a minute."}, 503)
-        if p.startswith(("/thumb/", "/full/")):
+        if p.startswith(("/thumb/", "/preview/", "/full/")):
             if not authed:
                 return self._send(b"sign in first", "text/plain", 401)
             try:
-                if p.startswith("/thumb/"):
-                    b = thumb(p[7:])
+                if p.startswith(("/thumb/", "/preview/")):
+                    b = thumb(p[7:]) if p.startswith("/thumb/") else preview(p[9:])
                     return (self._send(b, "image/webp", cache="private, max-age=2592000, immutable") if b
                             else self._send(b"", "text/plain", 404, cache="private, max-age=3600"))
                 r = full(p[6:])

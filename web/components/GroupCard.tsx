@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Lightbox } from "@/components/Lightbox";
 import { baseName, memberSummary, originLabel, savedSummary } from "@/lib/format";
 import type { Group, Member } from "@/lib/types";
 
@@ -40,6 +41,8 @@ function MemberTile({
   disabled,
   onToggle,
   groupId,
+  onPreview,
+  linkRef,
 }: {
   m: Member;
   view: CardView;
@@ -47,6 +50,8 @@ function MemberTile({
   disabled: boolean;
   onToggle?: (k: string) => void;
   groupId: number;
+  onPreview: () => void;
+  linkRef: (el: HTMLAnchorElement | null) => void;
 }) {
   const name = baseName(m.name);
   const inputId = `keep-${groupId}-${m.key.replace(":", "-")}`;
@@ -54,7 +59,18 @@ function MemberTile({
   const kept = view === "choose" ? checked || locked : m.keeper;
   return (
     <li className={`m${kept ? " keep" : ""}`}>
-      <a className="img" href={`/full/${m.key}`} target="_blank" rel="noopener" aria-label={`Open ${name} full size (new tab)`}>
+      <a
+        className="img"
+        href={`/full/${m.key}`}
+        ref={linkRef}
+        aria-label={`Preview ${name}`}
+        aria-haspopup="dialog"
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; // new tab etc.
+          e.preventDefault();
+          onPreview();
+        }}
+      >
         {m.video ? (
           <span className="vthumb" aria-hidden="true">
             video
@@ -147,6 +163,8 @@ export function GroupCard(p: CardProps) {
   );
 
   const saved = view === "saved";
+  const [preview, setPreview] = useState<number | null>(null);
+  const links = useRef<Record<string, HTMLAnchorElement | null>>({});
   return (
     <section
       ref={ref}
@@ -163,7 +181,7 @@ export function GroupCard(p: CardProps) {
       </div>
       {saved && <p className="vh">{savedSummary(g.members)}</p>}
       <ul className="grid" style={{ listStyle: "none", padding: 0 }}>
-        {g.members.map((m) => (
+        {g.members.map((m, i) => (
           <MemberTile
             key={m.key}
             m={m}
@@ -172,9 +190,29 @@ export function GroupCard(p: CardProps) {
             disabled={busy}
             onToggle={p.onToggle}
             groupId={g.id}
+            onPreview={() => setPreview(i)}
+            linkRef={(el) => {
+              links.current[m.key] = el;
+            }}
           />
         ))}
       </ul>
+      {preview !== null && g.members[preview] && (
+        <Lightbox
+          members={g.members}
+          index={preview}
+          groupId={g.id}
+          choose={view === "choose"}
+          checked={p.checked ?? []}
+          busy={busy}
+          onToggle={p.onToggle}
+          onIndex={setPreview}
+          onClose={(last) => {
+            setPreview(null);
+            links.current[g.members[last]?.key ?? ""]?.focus({ preventScroll: true }); // back to that photo
+          }}
+        />
+      )}
       {view !== "view" && (
         <div className="actions">
           {view === "choose" && (
