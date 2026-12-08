@@ -25,6 +25,7 @@ import xxhash
 from .agent import request
 from .extract import STAGING
 from .fixext import family
+from .dedupe import KEEP_FOLDERS, kept_folder
 from .inventory import WORK, connect
 from .notify import notify
 from .probe import PHOTO_ROOT
@@ -128,6 +129,10 @@ def run(dry_run: bool = False) -> dict:
     todo = plan_destinations(c)
     quar = c.execute("""SELECT n.id, n.path FROM decision d JOIN nasfile n ON d.src='nas' AND d.ref=n.id
                         WHERE d.action='quarantine' AND n.id NOT IN (SELECT nas_id FROM quarantined)""").fetchall()
+    guarded = [q for q in quar if kept_folder(q["path"])]      # last check: an always-kept folder is never touched
+    if guarded:
+        log.warning("not quarantining %d files in always-kept folders %s", len(guarded), KEEP_FOLDERS)
+        quar = [q for q in quar if not kept_folder(q["path"])]
     total = sum(os.path.getsize(t["src"]) for t in todo)
     log.info("to place: %d files (%.1f GB); to quarantine: %d NAS files", len(todo), total / 1e9, len(quar))
     if dry_run:

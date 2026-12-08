@@ -9,7 +9,7 @@ API (JSON; every route except /api/login and /api/session needs a signed-in sess
   GET  /api/review?show=pending|decided&after=<group id>
   POST /api/decide  {op, key, keep[]} | {op: "page", groups: [{key, keep[]}]}   op: keep | all | none | undo | page
                     (none = Delete all: no photo of the group is kept)
-  GET  /api/auto?type=exact|same_pixels|same_name|live_motion|lookalike&page=N
+  GET  /api/auto?type=exact|same_pixels|same_name|timelapse_copy|live_motion|lookalike&page=N
   GET  /thumb/<src:ref>, /full/<src:ref> images (thumbnails: 360 px WebP, made ahead of time by a background
                                          worker in review order; cached by the browser for 30 days)
 Everything else is a file of the web app. Its pages hold no data; they redirect to /login when signed out.
@@ -42,6 +42,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .dedupe import kept_folder, kept_nas_ids
+
 WORK = Path(os.environ.get("WORK", "/work"))
 DB = WORK / "state" / "import.db"
 THUMBS = WORK / "thumbs"
@@ -60,7 +62,7 @@ ORDER = ["plan", "extract", "probe", "fixext", "phash", "dedupe", "metadata"]
 STAGE_NAMES = {"plan": "planning", "extract": "unzipping", "probe": "reading metadata",
                "fixext": "fixing file extensions", "phash": "fingerprinting images",
                "dedupe": "finding duplicates", "metadata": "writing metadata"}
-GROUP_TYPES = ["exact", "same_pixels", "same_name", "live_motion", "lookalike"]
+GROUP_TYPES = ["exact", "same_pixels", "same_name", "timelapse_copy", "live_motion", "lookalike"]
 
 
 def web_root() -> Path | None:
@@ -225,7 +227,7 @@ def _member_info(c, src: str, ref: int) -> dict:
         date = date[:10].replace(":", "-") + date[10:19]
     return {"name": r["path"].replace("/volume1/photo/", ""), "origin": "nas", "size": r["size"],
             "w": r["w"], "h": r["h"], "date": date if isinstance(date, str) else None, "path": r["path"],
-            "live": bool(live), "video": r["kind"] == "video"}
+            "live": bool(live), "video": r["kind"] == "video", "alwaysKept": kept_folder(r["path"])}
 
 
 def group_json(c, g) -> dict:
@@ -292,7 +294,7 @@ def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = F
     One write transaction (lock taken first, so the checks and the changes see the same tables); a group
     that can't take the choice is skipped. Returns key -> None (applied) or the reason it wasn't.
     keep=None means 'the suggested keepers'."""
-    from .dedupe import follow_live_pairs
+    from .dedupe import enforce_keep_folders, follow_live_pairs
     out: dict[str, str | None] = {}
     done = set()
     c.execute("BEGIN IMMEDIATE")
@@ -305,6 +307,7 @@ def apply_choices(c, choices: list[tuple[str, list[str] | None]], undo: bool = F
                 out[key] = str(e)
         if done:
             follow_live_pairs(c, done)
+            enforce_keep_folders(c, done)       # files in an always-kept folder stay, whatever was sent
         c.execute("COMMIT")
     except BaseException:
         c.execute("ROLLBACK")
@@ -346,6 +349,8 @@ def _apply_one(c, key: str, keep: list[str] | None, undo: bool, keep_none: bool 
         if not set(keep) <= members:
             raise Refused("The photos on that page don't belong to this group any more. Reload the page; nothing "
                           "was changed.")
+        fixed = {f"nas:{m['ref']}" for m in ms if m["src"] == "nas" and m["ref"] in kept_nas_ids(c)}
+        keep = sorted(set(keep) | fixed)               # files in an always-kept folder are never set aside
         c.execute("INSERT OR REPLACE INTO review_choice VALUES (?,?,?)", (key, json.dumps(sorted(keep)), time.time()))
         c.execute("UPDATE dup_group SET status='decided' WHERE id=?", (gid,))
         for m in ms:

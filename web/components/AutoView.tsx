@@ -25,6 +25,14 @@ const TYPES: { id: GroupType; label: string; about: string }[] = [
       "compressed.",
   },
   {
+    id: "timelapse_copy",
+    label: "Time-lapse copies",
+    about:
+      "Time-lapses that are there twice: the camera's own frames (like G0143001.JPG) and a copy of each frame " +
+      "saved again through an iPhone (renamed like IMG_0996.JPG; same picture and second, larger file but not " +
+      "sharper). The camera's frames are kept, so each time-lapse is there once and complete.",
+  },
+  {
     id: "live_motion",
     label: "Live Photo videos",
     about: "The video half of a Live Photo whose photo is already on your NAS, with its video.",

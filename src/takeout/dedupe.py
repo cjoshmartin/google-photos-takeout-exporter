@@ -13,6 +13,9 @@ Match types (PLAN.md §2, §19):
                counter like "(1)", " (2)" or "_1" and the extension are removed, at least one file has the
                plain name, and all were taken in the same second (e.g. DSC_0398.JPG, DSC_0398(1).JPG and
                DSC_0398.NEF). Automatic: the best-quality copy is kept.
+  timelapse_copy  a look-alike group of time-lapse frames where each frame is there twice: the camera's own
+               file and a copy saved again through an iPhone (renamed IMG_1234, same pixels, same second, often
+               twice the size). Automatic: the camera's files are kept, so the time-lapse is there once, complete.
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
 
@@ -22,6 +25,8 @@ other > for lossy formats the larger file (less compressed) > a copy already on 
 over a numbered copy > more metadata > older.
 Actions: Takeout loser -> not placed. NAS loser -> quarantine (copied to takeout-work/quarantine, then
 removed from /photo at placement, after a snapshot). Look-alike members -> wait for review.
+Files in KEEP_FOLDERS of the photo share (default SynologyDrive/Loop) are always kept: a group may still set
+the other copies aside, but never these (enforce_keep_folders is the last word, also after a review choice).
 """
 from __future__ import annotations
 
@@ -51,6 +56,48 @@ FORMAT_RANK = {"TIFF": 1, "PNG": 1, "HEIC": 2, "HEIF": 2, "AVIF": 2, "JPEG": 3} 
 LOSSY = {"HEIC", "HEIF", "AVIF", "JPEG", "WEBP", "Extended WEBP"}
 COUNTER = re.compile(r"\s?\(\d{1,3}\)$")            # "(1)", " (2)": a copy's counter
 UNDERSCORE_N = re.compile(r"_\d{1,2}$")                # "_1": a counter only if the name without it is there too
+PHOTO_ROOT = "/volume1/photo/"
+# folders of the photo share whose files are never set aside, relative to PHOTO_ROOT, ":"-separated
+KEEP_FOLDERS = [d.strip("/") for d in os.environ.get("KEEP_FOLDERS", "SynologyDrive/Loop").split(":") if d.strip("/")]
+
+
+def kept_folder(path: str) -> str | None:
+    """The KEEP_FOLDERS entry this NAS path is in, or None. Case-sensitive, like the file system."""
+    rel = path[len(PHOTO_ROOT):] if path.startswith(PHOTO_ROOT) else path
+    return next((d for d in KEEP_FOLDERS if rel.startswith(d + "/")), None)
+
+
+def always_kept(k: tuple, f: dict) -> bool:
+    return k[0] == "nas" and kept_folder(f["path"]) is not None
+
+
+_kept_cache: tuple = ((), set())
+
+
+def kept_nas_ids(c) -> set[int]:
+    """NAS file ids in KEEP_FOLDERS (cached until the NAS file list changes)."""
+    global _kept_cache
+    stamp = tuple(c.execute("SELECT count(*), max(id) FROM nasfile").fetchone())
+    if _kept_cache[0] != stamp:
+        _kept_cache = (stamp, {i for i, p in c.execute("SELECT id, path FROM nasfile") if kept_folder(p)})
+    return _kept_cache[1]
+
+
+def enforce_keep_folders(c, only_groups: set[int] | None = None) -> int:
+    """Inside the caller's transaction: every file in KEEP_FOLDERS is a keeper and is kept, whatever a group
+    or a review choice says. Returns how many decisions it changed."""
+    ids = sorted(kept_nas_ids(c))
+    if not ids:
+        return 0
+    g_sql = "" if only_groups is None else f" AND group_id IN ({','.join(map(str, sorted(only_groups)))})"
+    changed = 0
+    for i in range(0, len(ids), 900):
+        part = ids[i:i + 900]
+        q = ",".join("?" * len(part))
+        c.execute(f"UPDATE dup_member SET keeper=1 WHERE src='nas' AND keeper=0 AND ref IN ({q}){g_sql}", part)
+        changed += c.execute(f"UPDATE decision SET action='keep' WHERE src='nas' AND action<>'keep' AND ref IN ({q})"
+                             f"{g_sql}", part).rowcount
+    return changed
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nashash (id INTEGER PRIMARY KEY, xxh3 TEXT NOT NULL);
@@ -212,6 +259,34 @@ def _seconds(k: tuple, f: dict) -> float | None:
     if k[0] == "item" and f.get("mtime"):
         return float(f["mtime"])
     return None
+
+
+_IPHONE_NAME = re.compile(r"^img_\d{4}$")
+
+
+def resaved_on_iphone(f: dict) -> bool:
+    """Another make's photo that went through an iPhone: the iPhone's IMG_1234 name, the camera's EXIF."""
+    make = str(f["probe"].get("EXIF:Make") or "")
+    return bool(_IPHONE_NAME.match(stem_of(f))) and bool(make) and "apple" not in make.lower()
+
+
+def timelapse_copies(ks: list, F: dict, tl: dict) -> set | None:
+    """The iPhone copies to set aside when a look-alike group is only time-lapse frames and every copy has the
+    camera's own file of the same frame in the group (same second, same size, same picture); else None."""
+    if not all(k in tl for k in ks):
+        return None
+    copies = [k for k in ks if resaved_on_iphone(F[k])]
+    originals = [k for k in ks if k not in copies]
+    if not copies or not originals:
+        return None
+    for k in copies:
+        t = _seconds(k, F[k])
+        if t is None or not any(
+                (to := _seconds(o, F[o])) is not None and int(to) == int(t) and dims(F[o]) == dims(F[k])
+                and _hamming(F[o]["h64"], F[k]["h64"]) <= LOOK64 and _hamming(F[o]["h256"], F[k]["h256"]) <= LOOK256
+                for o in originals):
+            return None
+    return set(copies)
 
 
 def find_timelapses(F: dict) -> tuple[dict, list]:
@@ -464,9 +539,9 @@ def run() -> dict:
         win = ks[0]
         c.execute("INSERT INTO dup_group VALUES (?,?,?,NULL)", (gid, gtype[r], "auto"))
         for k in ks:
-            keep = int(k == win)
+            keep = int(k == win or always_kept(k, F[k]))
             c.execute("INSERT INTO dup_member (group_id, src, ref, keeper, why) VALUES (?,?,?,?,?)",
-                      (gid, k[0], k[1], keep, None if keep else why(k, F[k], win, F[win], compare_size=False)))
+                      (gid, k[0], k[1], keep, None if k == win else why(k, F[k], win, F[win], compare_size=False)))
             if not keep:
                 action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
                 if k[0] == "item":
@@ -532,13 +607,16 @@ def run() -> dict:
     for k in luf.p:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
-    pending = same = 0
+    pending = same = kept_only = tl_copies = 0
     log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs left out)", len(pairs),
              sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped))
     for ks in lgroups.values():
         if len(ks) < 2:
             continue
         ks.sort(key=lambda k: keeper_key(k, F[k]))
+        if all(always_kept(k, F[k]) for k in ks):
+            kept_only += 1
+            continue                                   # all in a folder that's always kept: nothing to decide
         gid += 1
         key = ",".join(sorted(f"{s}:{r}" for s, r in ks))
         chosen = choices.get(key)
@@ -546,17 +624,33 @@ def run() -> dict:
             same += 1
             c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "same_name", "auto", key))
             for k in ks:
-                keep = int(k == ks[0])
+                keep = int(k == ks[0] or always_kept(k, F[k]))
                 c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
-                          (gid, k[0], k[1], keep, None if keep else why(k, F[k], ks[0], F[ks[0]]), keep))
+                          (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]), keep))
+                if not keep:
+                    action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
+            continue
+        aside = timelapse_copies(ks, F, tl) if chosen is None else None
+        if aside:                                      # a time-lapse saved twice: keep the camera's files
+            tl_copies += 1
+            c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "timelapse_copy", "auto", key))
+            for k in ks:
+                keep = int(k not in aside or always_kept(k, F[k]))
+                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
+                          (gid, k[0], k[1], keep, None if keep else "the same time-lapse frame saved again through an "
+                           "iPhone; the camera's own file is kept", keep))
                 if not keep:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
-            keep = int(k == ks[0]) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen)
+            fixed = always_kept(k, F[k])
+            keep = int(k == ks[0] or fixed) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen or fixed)
             c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
-                      (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]), int(k == ks[0])))
+                      (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]),
+                       int(k == ks[0] or fixed)))
+            if fixed:
+                continue                               # kept whatever you choose: no decision needed for it
             if chosen is None:
                 action[k] = ("review", gid)
             elif not keep:
@@ -571,16 +665,20 @@ def run() -> dict:
     c.executemany("INSERT INTO decision VALUES (?,?,?,?)", rows)
     live = follow_live_pairs(c)
     log.info("Live Photo videos following their still: %s", live)
+    forced = enforce_keep_folders(c)
     c.execute("COMMIT")                         # opened before step 3
     out = {f"{s}:{a}": n for s, a, n in c.execute("SELECT src, action, count(*) FROM decision GROUP BY 1, 2")}
     out.update({f"groups:{t}": n for t, n in c.execute("SELECT type, count(*) FROM dup_group GROUP BY 1")})
     out["lookalike_pending"] = pending
     out["same_name_auto"] = same
+    out["timelapse_copy_auto"] = tl_copies
     out["timelapse_sequences"] = len(tl_seqs)
     out["timelapse_frames"] = len(tl)
-    log.info("look-alikes: %d groups are one photo in several copies (decided automatically), %d wait for you",
-             same, pending)
+    log.info("look-alikes: %d groups are one photo in several copies and %d a time-lapse frame with its iPhone "
+             "copy (decided automatically), %d wait for you", same, tl_copies, pending)
     out["degenerate_buckets_skipped"] = big
+    out["keep_folders"] = {"folders": KEEP_FOLDERS, "files": len(kept_nas_ids(c)), "lookalike_groups_skipped": kept_only,
+                           "forced_after_live": forced}
     out.update({f"live_video:{k}": v for k, v in live.items()})
     return out
 

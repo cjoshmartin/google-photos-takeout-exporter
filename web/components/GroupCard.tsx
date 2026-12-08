@@ -25,6 +25,7 @@ const TYPE_LABEL: Record<Group["type"], string> = {
   exact: "identical files",
   same_pixels: "same picture, different metadata",
   same_name: "same photo, other copies",
+  timelapse_copy: "time-lapse frame and its iPhone copy",
   live_motion: "Live Photo video",
   lookalike: "look-alike",
 };
@@ -46,7 +47,8 @@ function MemberTile({
 }) {
   const name = baseName(m.name);
   const inputId = `keep-${groupId}-${m.key.replace(":", "-")}`;
-  const kept = view === "choose" ? checked : m.keeper;
+  const locked = Boolean(m.alwaysKept); // in a folder that's always kept: ticked, and it stays ticked
+  const kept = view === "choose" ? checked || locked : m.keeper;
   return (
     <li className={`m${kept ? " keep" : ""}`}>
       <a className="img" href={`/full/${m.key}`} target="_blank" rel="noopener" aria-label={`Open ${name} full size (new tab)`}>
@@ -65,21 +67,28 @@ function MemberTile({
       </div>
       {m.live && <span className="tag live">+ Live Photo video goes with it</span>}
       {m.suggested && <span className="tag kept">suggested keeper</span>}
-      {m.why && <div className="small">Not suggested: {m.why}</div>}
+      {locked && <span className="tag kept">always kept: in {m.alwaysKept}</span>}
+      {m.why && !locked && <div className="small">Not suggested: {m.why}</div>}
       <div className="choice">
       {view === "choose" ? (
         <label htmlFor={inputId}>
           <input
             id={inputId}
             type="checkbox"
-            checked={checked}
-            aria-disabled={disabled || undefined}
-            onChange={() => !disabled && onToggle?.(m.key)}
+            checked={kept}
+            aria-disabled={disabled || locked || undefined}
+            aria-describedby={locked ? `${inputId}-why` : undefined}
+            onChange={() => !disabled && !locked && onToggle?.(m.key)}
           />
           Keep<span className="vh">
             {" "}
             {name}, {originLabel(m)}
           </span>
+          {locked && (
+            <span id={`${inputId}-why`} className="vh">
+              Always kept, because it is in {m.alwaysKept}.
+            </span>
+          )}
         </label>
       ) : (
         <span className={`tag ${m.keeper ? "kept" : "aside"}`}>

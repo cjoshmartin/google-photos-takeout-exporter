@@ -32,7 +32,7 @@ export type Stage = {
   eta?: number | null;
 };
 
-export type GroupType = "exact" | "same_pixels" | "same_name" | "live_motion" | "lookalike";
+export type GroupType = "exact" | "same_pixels" | "same_name" | "timelapse_copy" | "live_motion" | "lookalike";
 
 export type Progress = {
   status: Status;
@@ -61,6 +61,7 @@ export type Member = {
   date: string | null;
   live: boolean;
   video: boolean;
+  alwaysKept?: string | null; // a NAS folder whose files are never set aside (e.g. "SynologyDrive/Loop")
   why: string | null;
   keeper: boolean;
   suggested: boolean;
