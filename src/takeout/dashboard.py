@@ -127,7 +127,23 @@ def progress() -> dict:
     stalled_for = now - st.get("progress_changed", now) if st else 0
     placed = _q(c, "SELECT count(*) FROM placed") if _exists(c, "placed") else 0
     pending = _q(c, "SELECT count(*) FROM dup_group WHERE type='lookalike' AND status='pending'") if _exists(c, "dup_group") else 0
-    if st.get("state") == "error" or (not alive and st.get("error")):
+    has_dec = _exists(c, "decision")
+    n_place_t = _q(c, "SELECT count(*) FROM decision WHERE src='item' AND action='place'") if has_dec else 0
+    # placement runs on its own (python -m takeout.place), so its progress comes from the rows it writes
+    last_placed = _q(c, "SELECT max(t) FROM placed") if placed else 0
+    n_quar = _q(c, "SELECT count(*) FROM quarantined") if placed and _exists(c, "quarantined") else 0
+    n_quar_t = _q(c, "SELECT count(*) FROM decision WHERE src='nas' AND action='quarantine'") if placed and has_dec else 0
+    last_quar = _q(c, "SELECT max(t) FROM quarantined") if n_quar else 0
+    last_move = max(last_placed or 0, last_quar or 0)
+    if placed and placed < n_place_t and now - last_move < STALL_MIN * 60:
+        status = {"level": "ok", "kind": "placing", "done": placed, "total": n_place_t}
+    elif placed and placed < n_place_t:
+        status = {"level": "warn", "kind": "stalled", "minutes": int((now - last_move) // 60)}
+    elif placed and n_quar < n_quar_t and now - last_move < STALL_MIN * 60:
+        status = {"level": "ok", "kind": "quarantining", "done": n_quar, "total": n_quar_t}
+    elif placed and placed >= n_place_t:
+        status = {"level": "ok", "kind": "placed", "done": placed, "quarantined": n_quar, "since": last_move}
+    elif st.get("state") == "error" or (not alive and st.get("error")):
         status = {"level": "bad", "kind": "error", "error": st.get("error"), "since": st.get("error_time")}
     elif st and not alive:
         status = {"level": "bad", "kind": "stopped", "since": st.get("updated")}
@@ -139,7 +155,10 @@ def progress() -> dict:
         status = {"level": "ok", "kind": "working", "stage": STAGE_NAMES.get(st.get("stage"), st.get("stage") or "starting")}
     else:
         status = {"level": "bad", "kind": "never", "since": None}
-    status.update(progressChanged=st.get("progress_changed"), heartbeat=st.get("updated"), started=st.get("started"))
+    if placed:
+        status.update(progressChanged=last_move, heartbeat=last_move, started=_q(c, "SELECT min(t) FROM placed"))
+    else:
+        status.update(progressChanged=st.get("progress_changed"), heartbeat=st.get("updated"), started=st.get("started"))
     if st.get("previous_error"):
         status["previousError"] = {"error": st["previous_error"], "time": st.get("previous_error_time")}
 
@@ -171,16 +190,25 @@ def progress() -> dict:
                    "state": state_of("phash"), "unit": "images"})
     stages.append({"id": "dedupe", "label": "Find duplicates", "done": 1 if "dedupe" in done_stages else 0, "total": 1,
                    "state": state_of("dedupe"), "unit": None})
-    has_dec = _exists(c, "decision")
     n_meta_t = _q(c, "SELECT count(*) FROM decision WHERE src='item' AND action IN ('place','review')") if has_dec else 0
     n_meta = _q(c, "SELECT count(*) FROM meta m JOIN decision d ON d.src='item' AND d.ref=m.item_id "
                    "WHERE d.action IN ('place','review')") if _exists(c, "meta") and has_dec else 0
     stages.append({"id": "metadata", "label": "Write metadata", "done": n_meta, "total": n_meta_t,
                    "state": state_of("metadata"), "unit": "files"})
-    n_place_t = _q(c, "SELECT count(*) FROM decision WHERE src='item' AND action='place'") if has_dec else 0
-    stages.append({"id": "place", "label": "Copy into Synology Photos", "done": placed, "total": n_place_t,
-                   "state": "done" if n_place_t and placed >= n_place_t else "active" if placed else "todo",
-                   "unit": "files", "note": "waits for your OK"})
+    pl_t = _q(c, "SELECT sum(i.size) FROM decision d JOIN item i ON i.id=d.ref WHERE d.src='item' AND d.action='place'") \
+        if has_dec else 0
+    pl_b = _q(c, "SELECT sum(i.size) FROM placed p JOIN item i ON i.id=p.item_id") if placed else 0
+    pl_rate, pl_eta = 0, None
+    if placed and placed < n_place_t and last_placed and now - last_placed < STALL_MIN * 60:
+        since = max(now - 900, _q(c, "SELECT min(t) FROM placed"))
+        recent = _q(c, f"SELECT sum(i.size) FROM placed p JOIN item i ON i.id=p.item_id WHERE p.t > {since}")
+        pl_rate = recent / max(60, now - since) if recent else 0
+        pl_eta = (pl_t - pl_b) / pl_rate if pl_rate else None
+    pl_state = "done" if n_place_t and placed >= n_place_t else "active" if placed else "todo"
+    stages.append({"id": "place", "label": "Copy into Synology Photos", "done": pl_b or 0, "total": pl_t or 1,
+                   "state": pl_state, "unit": "bytes", "files": placed, "filesTotal": n_place_t,
+                   "rate": pl_rate, "eta": pl_eta, "note": "waits for your OK",
+                   "quarantined": n_quar, "quarantineTotal": n_quar_t})
 
     dupes = None
     if has_dec and "dedupe" in done_stages:

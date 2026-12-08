@@ -4,7 +4,10 @@ export type Level = "ok" | "warn" | "bad" | "you";
 
 export type Status = {
   level: Level;
-  kind: "working" | "stalled" | "waiting" | "error" | "stopped" | "never";
+  kind: "working" | "stalled" | "waiting" | "error" | "stopped" | "never" | "placing" | "quarantining" | "placed";
+  done?: number;
+  total?: number;
+  quarantined?: number;
   stage?: string;
   minutes?: number;
   pending?: number;
@@ -30,6 +33,8 @@ export type Stage = {
   filesTotal?: number;
   rate?: number;
   eta?: number | null;
+  quarantined?: number;
+  quarantineTotal?: number;
 };
 
 export type GroupType = "exact" | "same_pixels" | "same_name" | "timelapse_copy" | "snapchat" | "original_name" | "same_exposure" | "live_motion" | "lookalike";

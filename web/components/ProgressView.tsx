@@ -20,6 +20,12 @@ function headline(s: Status, now: number): string {
       return `Running, but no progress for ${s.minutes ?? 0} min.`;
     case "working":
       return `Working: ${s.stage ?? "starting"}`;
+    case "placing":
+      return `Copying into Synology Photos: ${num(s.done ?? 0)} of ${num(s.total ?? 0)} files`;
+    case "quarantining":
+      return `Copy done; moving NAS duplicates to quarantine: ${num(s.done ?? 0)} of ${num(s.total ?? 0)}`;
+    case "placed":
+      return `Done: ${num(s.done ?? 0)} files copied into Synology Photos (${ago(s.since, now)}).`;
     default:
       return "The import hasn't started.";
   }
@@ -47,6 +53,18 @@ function StatusBanner({ s, now }: { s: Status; now: number }) {
           )}
         </div>
       )}
+      {(s.kind === "placing" || s.kind === "quarantining") && (
+        <div className="small">
+          Synology Photos is paused until the copy is done. A snapshot of the photo share was taken first. Last
+          file copied {ago(s.progressChanged, now)}.
+        </div>
+      )}
+      {s.kind === "placed" && (
+        <div className="small">
+          {num(s.quarantined ?? 0)} NAS duplicates are in quarantine (not deleted). Synology Photos is indexing the new
+          &ldquo;Google Photos&rdquo; folder; state/undo-placement.sh reverses everything.
+        </div>
+      )}
       {(s.kind === "working" || s.kind === "stalled") && (
         <div className="small">
           Last progress {ago(s.progressChanged, now)} · last check-in {ago(s.heartbeat, now)}
@@ -68,7 +86,13 @@ function stageDetail(st: Stage): string {
     return d;
   }
   if (st.id === "dedupe") return st.state === "done" ? "done" : st.state === "active" ? "running" : "after fingerprinting";
-  if (st.id === "place" && st.done === 0) return st.note ?? "";
+  if (st.id === "place") {
+    if (!st.files) return st.note ?? "";
+    let d = `${gb(st.done)} of ${gb(st.total)} GB · ${num(st.files)} of ${num(st.filesTotal ?? 0)} files`;
+    if (st.state === "active" && st.rate) d += ` · ${num(st.rate / 1e6)} MB/s · about ${duration(st.eta)} left`;
+    if (st.quarantineTotal) d += ` · then ${num(st.quarantined ?? 0)} of ${num(st.quarantineTotal)} NAS duplicates to quarantine`;
+    return d;
+  }
   if (!st.total) return "after the step before it";
   return `${num(st.done)} of ${num(st.total)} ${st.unit ?? ""}${st.note ? ` (${st.note})` : ""}`;
 }
