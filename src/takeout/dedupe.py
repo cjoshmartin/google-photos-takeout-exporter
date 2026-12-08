@@ -86,7 +86,7 @@ COUNTER = re.compile(r"\s?\(\d{1,3}\)$")            # "(1)", " (2)": a copy's co
 UNDERSCORE_N = re.compile(r"_\d{1,2}$")                # "_1": a counter only if the name without it is there too
 PHOTO_ROOT = "/volume1/photo/"
 # folders of the photo share whose files are never set aside, relative to PHOTO_ROOT, ":"-separated
-_KEEP_DEFAULT = "SynologyDrive:pimslo:film_photos:go-pro:go-pro-and-sony-camera-before-2021:PhotoLibrary:old_home_videos"
+_KEEP_DEFAULT = "SynologyDrive:pimslo:film_photos:go-pro:go-pro-and-sony-camera-before-2021:PhotoLibrary:old_home_videos:HEADSHOTS:example-of-larticulars:videos of me sprialing on my computer"
 KEEP_FOLDERS = [d.strip("/") for d in os.environ.get("KEEP_FOLDERS", _KEEP_DEFAULT).split(":") if d.strip("/")]
 
 
