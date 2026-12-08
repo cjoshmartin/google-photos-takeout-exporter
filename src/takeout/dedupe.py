@@ -17,11 +17,11 @@ Match types (PLAN.md §2, §19):
                file and a copy saved again through an iPhone (renamed IMG_1234, same pixels, same second, often
                twice the size). Automatic: the camera's files are kept, so the time-lapse is there once, complete.
   snapchat     a look-alike group with a "Snapchat-..." file and other copies (Snapchat's own saves are named
-               like 1411338168473.jpg): automatic, the Snapchat files are kept (your rule).
+               like 1411338168473.jpg): automatic, the highest quality is kept; on a tie the Snapchat- file.
   original_name  a look-alike group with one photo under its original name (DSC_0653.JPG) and renamed versions
                of it: "-edited", "_CS_Medium"/"-Large"/"_Thumb", a 13-digit number (1411338168473) or a random name
-               (cplA..., a UUID). Automatic, your rule: the original is kept, unless a renamed copy has more pixels
-               (then it waits for you, the original suggested). Several originals that aren't one shot: you decide.
+               (cplA..., a UUID). Automatic: the highest quality is kept (a real RAW, then the most pixels); on a
+               tie the original name wins. Several originals that aren't one shot: you decide.
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
 
@@ -667,33 +667,37 @@ def run() -> dict:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
         snap = {k for k in ks if is_snapchat(F[k])} if chosen is None else set()
-        if snap and len(snap) < len(ks):               # keep the "Snapchat-" versions, set the other copies aside
+        if snap and len(snap) < len(ks):               # the best quality wins; on a tie, the "Snapchat-" file
             snaps += 1
+            best = min(ks, key=lambda k: (*quality_key(k, F[k])[:2], k not in snap, keeper_key(k, F[k])))
             c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "snapchat", "auto", key))
             for k in ks:
-                keep = int(k in snap or always_kept(k, F[k]))
-                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
-                          (gid, k[0], k[1], keep, None if keep else "a copy of a Snapchat photo; the Snapchat- file is kept",
-                           keep))
+                keep = int(k == best or always_kept(k, F[k]))
+                tie = quality_key(k, F[k])[:2] == quality_key(best, F[best])[:2]
+                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)", (gid, k[0], k[1], keep, None if k == best else (
+                    "a copy of a Snapchat photo; the Snapchat- file is kept" if tie and best in snap and k not in snap
+                    else why(k, F[k], best, F[best])), keep))
                 if not keep:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
         orig = sorted((k for k in ks if not renamed(F[k])), key=lambda k: keeper_key(k, F[k])) if chosen is None else []
+        # highest quality first (a real RAW, then the most pixels); on a tie the original name beats renamed versions
+        by_quality = lambda k: (*quality_key(k, F[k])[:2], renamed(F[k]), keeper_key(k, F[k]))
         if orig and len(orig) < len(ks):
-            px = lambda k: dims(F[k])[0] * dims(F[k])[1]
-            best = orig[0]
-            if (len(orig) == 1 or same_shot(orig, F)) and all(px(k) <= px(best) for k in ks if renamed(F[k])):
-                originals += 1                         # the original name is kept, renamed versions set aside
+            if len(orig) == 1 or same_shot(orig, F):  # one photo: the original and renamed versions of it
+                originals += 1
+                best = min(ks, key=by_quality)
                 c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "original_name", "auto", key))
                 for k in ks:
                     keep = int(k == best or always_kept(k, F[k]))
+                    tie = quality_key(k, F[k])[:2] == quality_key(best, F[best])[:2]
                     c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)", (gid, k[0], k[1], keep, None if k == best else (
-                        "a renamed version; the file with the original name is kept" if renamed(F[k])
-                        else why(k, F[k], best, F[best])), keep))
+                        "a renamed version; the file with the original name is kept" if tie and renamed(F[k])
+                        and not renamed(F[best]) else why(k, F[k], best, F[best])), keep))
                     if not keep:
                         action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
                 continue
-            ks.sort(key=lambda k: (renamed(F[k]), keeper_key(k, F[k])))   # you decide; the original is suggested
+            ks.sort(key=by_quality)                    # several different shots: you decide
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
             fixed = always_kept(k, F[k])

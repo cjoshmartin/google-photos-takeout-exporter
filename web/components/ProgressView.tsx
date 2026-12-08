@@ -209,13 +209,13 @@ export function ProgressView() {
                     </td>
                   </tr>
                   <tr>
-                    <th scope="row">Automatic: Snapchat photos with copies (Snapchat- file kept)</th>
+                    <th scope="row">Automatic: Snapchat photos with copies (best quality kept)</th>
                     <td className="n">
                       <Link href="/auto?type=snapchat">{num(data.dupes.groups.snapchat ?? 0)} groups</Link>
                     </td>
                   </tr>
                   <tr>
-                    <th scope="row">Automatic: originals with renamed versions (original kept)</th>
+                    <th scope="row">Automatic: originals with renamed versions (best quality kept)</th>
                     <td className="n">
                       <Link href="/auto?type=original_name">{num(data.dupes.groups.original_name ?? 0)} groups</Link>
                     </td>
