@@ -29,7 +29,7 @@ Match types (PLAN.md §2, §19):
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses), nor are
                GoPro shots of one numbered run taken in different seconds (gopro_sequence). Waiting groups of
-               one camera and second that look alike (64-bit ≤ 6) are one burst to review, the best copy of each
+               one camera within 5 s that look alike (64-bit ≤ 6) are one burst to review, the best copy of each
                frame suggested.
 
 Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
@@ -63,6 +63,7 @@ from .inventory import connect
 
 log = logging.getLogger("dedupe")
 LOOK64, LOOK256 = 2, 6
+BURST_SECONDS = 5                       # waiting look-alikes this close in time (one camera) are reviewed together
 RAW = {"arw", "nef", "cr2", "cr3", "dng", "orf", "rw2", "raf"}
 # exiftool File:FileType of camera RAW formats (detected from the contents, never the name)
 RAW_TYPES = {"NEF", "NRW", "ARW", "SR2", "SRF", "CR2", "CR3", "CRW", "RAF", "ORF", "ORI", "RW2", "RWL", "PEF", "DNG",
@@ -882,9 +883,10 @@ def run() -> dict:
             continue
         insert_lookalike(gid, [ks], chosen)
 
-    # A burst: frames taken in one second that look alike are one group to review, not one group per frame
-    # (each frame with its copies, which grouping by shot put apart). The best copy of each frame is suggested.
-    wuf, owner, by_sec = UF(), {}, defaultdict(list)
+    # A burst or a quick sequence: shots from one camera within BURST_SECONDS of each other that look alike
+    # are one group to review, not one group per frame (each frame with its copies, which grouping by shot put
+    # apart). The best copy of each frame is suggested.
+    wuf, owner, by_cam = UF(), {}, defaultdict(list)
     for i, ks in enumerate(waiting):
         wuf.find(i)
         for k in ks:
@@ -892,10 +894,13 @@ def run() -> dict:
             p = F[k]["probe"]
             dto, model = p.get("EXIF:DateTimeOriginal"), p.get("EXIF:Model")
             if model and isinstance(dto, str) and _DTO.match(dto) and not dto.startswith("0000"):
-                by_sec[(str(model), dto[:19])].append(k)
-    for ks in by_sec.values():
-        for x, a in enumerate(ks):
-            for b in ks[x + 1:]:
+                by_cam[str(model)].append((_seconds(k, F[k]), k))
+    for shots in by_cam.values():
+        shots.sort()
+        for x, (ta, a) in enumerate(shots):
+            for tb, b in shots[x + 1:]:
+                if tb - ta > BURST_SECONDS:
+                    break
                 if owner[a] != owner[b] and _hamming(F[a]["h64"], F[b]["h64"]) <= 6:
                     wuf.union(owner[a], owner[b])
     clusters = defaultdict(list)
