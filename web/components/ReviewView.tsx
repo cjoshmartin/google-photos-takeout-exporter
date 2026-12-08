@@ -246,7 +246,8 @@ export function ReviewView() {
           quarantine, Google copies are simply not copied in. A Live Photo&apos;s video always goes with its photo. Photos in
           SynologyDrive/Loop and pimslo are always kept: they&apos;re ticked and can&apos;t be unticked. A burst or
           quick sequence (shots within 5 seconds) is one group: the best copy of each frame is ticked, so untick the frames
-          you don&apos;t want.
+          you don&apos;t want. A copy you saved again
+          later (a day or more apart) is put with the original for you to decide.
         </p>
         <p>
           <b>Shortcut:</b> <kbd>Ctrl</kbd>+<kbd>Enter</kbd> (<kbd>⌘</kbd>+<kbd>Enter</kbd> on a Mac) saves the group

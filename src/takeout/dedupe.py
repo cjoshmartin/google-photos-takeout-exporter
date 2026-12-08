@@ -30,7 +30,8 @@ Match types (PLAN.md §2, §19):
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses), nor are
                GoPro shots of one numbered run taken in different seconds (gopro_sequence). Waiting groups of
                one camera within 5 s that look alike (64-bit ≤ 6) are one burst to review, the best copy of each
-               frame suggested.
+               frame suggested. A looser match (64-bit ≤ 4, 256-bit ≤ 16) between files dated a day or more
+               apart joins a copy you saved again later; such groups always wait for you.
 
 Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
 saver returns "RAW" files that are really JPEGs) > more pixels > lossless (PNG, TIFF) > HEIC/AVIF > JPEG >
@@ -63,6 +64,16 @@ from .inventory import connect
 
 log = logging.getLogger("dedupe")
 LOOK64, LOOK256 = 2, 6
+# a copy re-saved later (resized, recompressed, lightly edited) drifts further; pairs dated a day or more
+# apart within these limits are shown to you, never decided automatically
+RESAVE64, RESAVE256 = 4, 16
+RESAVE_GAP = 86400
+
+
+def resaved_later(a: tuple, b: tuple, F: dict) -> bool:
+    """Dated at least RESAVE_GAP apart: one is a copy saved again later (consecutive shots are close in time)."""
+    ta, tb = _seconds(a, F[a]), _seconds(b, F[b])
+    return ta is not None and tb is not None and abs(ta - tb) >= RESAVE_GAP
 BURST_SECONDS = 5                       # waiting look-alikes this close in time (one camera) are reviewed together
 RAW = {"arw", "nef", "cr2", "cr3", "dng", "orf", "rw2", "raf"}
 # exiftool File:FileType of camera RAW formats (detected from the contents, never the name)
@@ -731,6 +742,7 @@ def run() -> dict:
     big = 0
     tl_skipped: set = set()
     gp_skipped: set = set()
+    loose: set = set()
     decided_in: dict = {}                     # file -> the saved review choice it belongs to
     for (ck,) in c.execute("SELECT key FROM review_choice"):
         for m in ck.split(","):
@@ -752,8 +764,12 @@ def run() -> dict:
                     gp_skipped.add((min(a, b), max(a, b)))   # two GoPro shots of a run, seconds apart
                     continue
                 # NAS-vs-NAS look-alikes are included too: the whole of /photo is deduped
-                if _hamming(F[a]["h64"], F[b]["h64"]) <= LOOK64 and _hamming(F[a]["h256"], F[b]["h256"]) <= LOOK256:
+                d64, d256 = _hamming(F[a]["h64"], F[b]["h64"]), _hamming(F[a]["h256"], F[b]["h256"])
+                if d64 <= LOOK64 and d256 <= LOOK256:
                     pairs.add((min(a, b), max(a, b)))
+                elif d64 <= RESAVE64 and d256 <= RESAVE256 and decided_in.get(a) == decided_in.get(b) \
+                        and resaved_later(a, b, F):
+                    loose.add((min(a, b), max(a, b)))      # a later re-save: you decide
     # one shot, whatever the fingerprint says (a RAW beside its JPEG, a crop, a re-save): the same camera, the
     # same camera number and the same second on the camera's clock. Not across a choice you've saved.
     by_shot = defaultdict(list)
@@ -769,10 +785,13 @@ def run() -> dict:
             if (min(a, b), max(a, b)) not in pairs:
                 pairs.add((min(a, b), max(a, b)))
                 shot_pairs += 1
-    log.info("%d more pairs: one shot by camera, camera number and second", shot_pairs)
+    log.info("%d more pairs: one shot by camera, camera number and second; %d looser pairs (re-saves?) for review",
+             shot_pairs, len(loose - pairs))
+    loose -= pairs
     luf = UF()
-    for a, b in pairs:
+    for a, b in pairs | loose:
         luf.union(a, b)
+    review_only = {luf.find(a) for a, b in loose}
     lgroups = defaultdict(list)
     for k in luf.p:
         lgroups[luf.find(k)].append(k)
@@ -813,6 +832,9 @@ def run() -> dict:
         gid += 1
         key = ",".join(sorted(f"{s}:{r}" for s, r in ks))
         chosen = choices.get(key)
+        if chosen is None and luf.find(ks[0]) in review_only:
+            waiting.append(ks)                         # joined by a looser match (a later re-save?): you decide
+            continue
         if chosen is None and same_shot(ks, F):        # one photo in several copies: keep the best, no review
             same += 1
             c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "same_name", "auto", key))
