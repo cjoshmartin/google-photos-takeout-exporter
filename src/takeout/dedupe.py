@@ -27,7 +27,8 @@ Match types (PLAN.md §2, §19):
                differ there), files without one have the identical fingerprint, and all have the same aspect ratio.
                Automatic: the highest quality is kept.
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
-               Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
+               Frames of a time-lapse are never look-alikes of each other (see find_timelapses), nor are
+               GoPro shots of one numbered run taken in different seconds (gopro_sequence).
 
 Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
 saver returns "RAW" files that are really JPEGs) > more pixels > lossless (PNG, TIFF) > HEIC/AVIF > JPEG >
@@ -344,6 +345,20 @@ def same_exposure(ks: list, F: dict) -> bool:
             return False
         ratios.append(max(w, h) / min(w, h))
     return max(ratios) - min(ratios) <= 0.01        # same picture, only resized (a crop would change the ratio)
+
+
+def gopro_sequence(a: tuple, b: tuple, F: dict) -> bool:
+    """Two GoPro shots of one run (GOPR3150, GOPR3151), taken in different seconds: a hand-held or interval
+    sequence, never duplicates of each other (the irregular intervals keep find_timelapses from seeing it).
+    Frames of a GoPro burst share a second and are still compared."""
+    fa, fb = F[a], F[b]
+    if any("gopro" not in str(f["probe"].get("EXIF:Make") or "").lower() for f in (fa, fb)):
+        return False
+    ma, mb = _FRAME.match(COUNTER.sub("", stem_of(fa))), _FRAME.match(COUNTER.sub("", stem_of(fb)))
+    if not (ma and mb) or ma.group(1) != mb.group(1) or ma.group(2) == mb.group(2):
+        return False
+    ta, tb = _seconds(a, fa), _seconds(b, fb)
+    return ta is not None and tb is not None and int(ta) != int(tb)
 
 
 _IPHONE_NAME = re.compile(r"^img_\d{4}$")
@@ -679,6 +694,12 @@ def run() -> dict:
     pairs = set()
     big = 0
     tl_skipped: set = set()
+    gp_skipped: set = set()
+    decided_in: dict = {}                     # file -> the saved review choice it belongs to
+    for (ck,) in c.execute("SELECT key FROM review_choice"):
+        for m in ck.split(","):
+            s_, r_ = m.split(":")
+            decided_in[(s_, int(r_))] = ck
     for ks in buckets.values():
         if len(ks) > 400:                     # degenerate hashes (blank/black frames): skip, too noisy
             big += 1
@@ -691,6 +712,9 @@ def run() -> dict:
                 if ta and tb and ta[0] == tb[0] and ta[1] != tb[1]:
                     tl_skipped.add((min(a, b), max(a, b)))   # two frames of one time-lapse: not duplicates
                     continue
+                if gopro_sequence(a, b, F) and not (decided_in.get(a) and decided_in.get(a) == decided_in.get(b)):
+                    gp_skipped.add((min(a, b), max(a, b)))   # two GoPro shots of a run, seconds apart
+                    continue
                 # NAS-vs-NAS look-alikes are included too: the whole of /photo is deduped
                 if _hamming(F[a]["h64"], F[b]["h64"]) <= LOOK64 and _hamming(F[a]["h256"], F[b]["h256"]) <= LOOK256:
                     pairs.add((min(a, b), max(a, b)))
@@ -702,8 +726,8 @@ def run() -> dict:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
     pending = same = kept_only = tl_copies = snaps = originals = exposures = 0
-    log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs left out)", len(pairs),
-             sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped))
+    log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs and %d GoPro sequence pairs left out)",
+             len(pairs), sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped), len(gp_skipped))
     for ks in lgroups.values():
         if len(ks) < 2:
             continue
@@ -815,6 +839,7 @@ def run() -> dict:
     out["same_exposure_auto"] = exposures
     out["timelapse_sequences"] = len(tl_seqs)
     out["timelapse_frames"] = len(tl)
+    out["gopro_sequence_pairs_left_out"] = len(gp_skipped)
     log.info("look-alikes: %d groups are one photo in several copies, %d a time-lapse frame with its iPhone copy and "
              "%d a Snapchat photo with copies, %d an original with renamed versions, %d one exposure in several sizes "
              "(decided automatically), %d wait for you", same, tl_copies, snaps, originals, exposures, pending)
