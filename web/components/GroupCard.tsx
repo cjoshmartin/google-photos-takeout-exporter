@@ -27,6 +27,7 @@ const TYPE_LABEL: Record<Group["type"], string> = {
   same_name: "same photo, other copies",
   timelapse_copy: "time-lapse frame and its iPhone copy",
   snapchat: "Snapchat photo and its copies",
+  original_name: "original and renamed versions",
   live_motion: "Live Photo video",
   lookalike: "look-alike",
 };

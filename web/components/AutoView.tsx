@@ -40,6 +40,14 @@ const TYPES: { id: GroupType; label: string; about: string }[] = [
       "1411338168473.jpg). The Snapchat- files are kept, as you asked; groups you decided yourself are left as they are.",
   },
   {
+    id: "original_name",
+    label: "Original names",
+    about:
+      "Look-alikes with one photo under its original name (like DSC_0653.JPG) and renamed versions of it: " +
+      "“-edited”, “_CS_Medium” or “-Large”, a long timestamp number, or a random name. The original is kept, as " +
+      "you asked. When a renamed copy has more pixels than the original, the group waits for you instead.",
+  },
+  {
     id: "live_motion",
     label: "Live Photo videos",
     about: "The video half of a Live Photo whose photo is already on your NAS, with its video.",

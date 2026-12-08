@@ -18,6 +18,10 @@ Match types (PLAN.md §2, §19):
                twice the size). Automatic: the camera's files are kept, so the time-lapse is there once, complete.
   snapchat     a look-alike group with a "Snapchat-..." file and other copies (Snapchat's own saves are named
                like 1411338168473.jpg): automatic, the Snapchat files are kept (your rule).
+  original_name  a look-alike group with one photo under its original name (DSC_0653.JPG) and renamed versions
+               of it: "-edited", "_CS_Medium"/"-Large"/"_Thumb", a 13-digit number (1411338168473) or a random name
+               (cplA..., a UUID). Automatic, your rule: the original is kept, unless a renamed copy has more pixels
+               (then it waits for you, the original suggested). Several originals that aren't one shot: you decide.
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
 
@@ -265,6 +269,20 @@ def _seconds(k: tuple, f: dict) -> float | None:
 
 def is_snapchat(f: dict) -> bool:
     return f["name"].rsplit("/", 1)[-1].lower().startswith("snapchat-")
+
+
+_RENAMED = [re.compile(p, re.I) for p in (
+    r"-edited(\(\d+\))?$",                                    # Google Photos' editor
+    r"[-_](cs_)?(thumb|small|medium|large)(\(\d+\))?$",       # _CS_Medium, -Large, ...
+    r"^1\d{12}(-edited)?(\(\d+\))?$",                         # a millisecond timestamp (Snapchat saves); not 12-digit film scans
+    r"^cpl[a-z0-9+_-]{20,}$",                                  # random cplA... names
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",   # UUID names
+)]
+
+
+def renamed(f: dict) -> bool:
+    """Not the photo's original name: an edit, a resized export, a timestamp or a random name."""
+    return any(p.search(stem_of(f)) for p in _RENAMED)
 
 
 _IPHONE_NAME = re.compile(r"^img_\d{4}$")
@@ -613,7 +631,7 @@ def run() -> dict:
     for k in luf.p:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
-    pending = same = kept_only = tl_copies = snaps = 0
+    pending = same = kept_only = tl_copies = snaps = originals = 0
     log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs left out)", len(pairs),
              sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped))
     for ks in lgroups.values():
@@ -660,6 +678,22 @@ def run() -> dict:
                 if not keep:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
+        orig = sorted((k for k in ks if not renamed(F[k])), key=lambda k: keeper_key(k, F[k])) if chosen is None else []
+        if orig and len(orig) < len(ks):
+            px = lambda k: dims(F[k])[0] * dims(F[k])[1]
+            best = orig[0]
+            if (len(orig) == 1 or same_shot(orig, F)) and all(px(k) <= px(best) for k in ks if renamed(F[k])):
+                originals += 1                         # the original name is kept, renamed versions set aside
+                c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "original_name", "auto", key))
+                for k in ks:
+                    keep = int(k == best or always_kept(k, F[k]))
+                    c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)", (gid, k[0], k[1], keep, None if k == best else (
+                        "a renamed version; the file with the original name is kept" if renamed(F[k])
+                        else why(k, F[k], best, F[best])), keep))
+                    if not keep:
+                        action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
+                continue
+            ks.sort(key=lambda k: (renamed(F[k]), keeper_key(k, F[k])))   # you decide; the original is suggested
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
             fixed = always_kept(k, F[k])
@@ -691,10 +725,12 @@ def run() -> dict:
     out["same_name_auto"] = same
     out["timelapse_copy_auto"] = tl_copies
     out["snapchat_auto"] = snaps
+    out["original_name_auto"] = originals
     out["timelapse_sequences"] = len(tl_seqs)
     out["timelapse_frames"] = len(tl)
     log.info("look-alikes: %d groups are one photo in several copies, %d a time-lapse frame with its iPhone copy and "
-             "%d a Snapchat photo with copies (decided automatically), %d wait for you", same, tl_copies, snaps, pending)
+             "%d a Snapchat photo with copies, %d an original with renamed versions (decided automatically), %d wait for you",
+             same, tl_copies, snaps, originals, pending)
     out["degenerate_buckets_skipped"] = big
     out["keep_folders"] = {"folders": KEEP_FOLDERS, "files": len(kept_nas_ids(c)), "lookalike_groups_skipped": kept_only,
                            "forced_after_live": forced}
