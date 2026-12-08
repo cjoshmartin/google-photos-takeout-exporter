@@ -268,7 +268,17 @@ def same_second(ta: set, tb: set) -> bool:
     """Taken in the same second: the camera's own times agree when both files have one (Google's time alone
     can be an upload time shared by a whole batch), else any comparable time agrees."""
     la, lb = {t for t in ta if t[0] == "local"}, {t for t in tb if t[0] == "local"}
-    return bool(la & lb) if la and lb else bool(ta & tb)
+    if la and lb:
+        return bool(la & lb)
+    if ta & tb:
+        return True
+    # one of them has only Google's time, which can be off by the time zone (IMG_6541.PNG taken 00:37:31 local, its
+    # copy dated 22:37:31 UTC the day before): a whole number of quarter hours, up to 14 h, apart is the same second
+    return any((d := abs(_epoch(x) - _epoch(y))) % 900 == 0 and d <= 14 * 3600 for x in ta for y in tb)
+
+
+def _epoch(t: tuple) -> int:
+    return t[1] if t[0] == "utc" else int(datetime.strptime(t[1], "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
 
 
 def quality_key(k: tuple, f: dict, compare_size: bool = True) -> tuple:
