@@ -203,7 +203,7 @@ export function ProgressView() {
                     </td>
                   </tr>
                   <tr>
-                    <th scope="row">Automatic: time-lapse frames saved twice (camera&apos;s files kept)</th>
+                    <th scope="row">Automatic: GoPro frames saved again through an iPhone (camera&apos;s files kept)</th>
                     <td className="n">
                       <Link href="/auto?type=timelapse_copy">{num(data.dupes.groups.timelapse_copy ?? 0)} groups</Link>
                     </td>

@@ -244,7 +244,9 @@ export function ReviewView() {
           look alike: untick nothing you want to keep, or choose <b>Not duplicates</b>. <b>Delete all</b> keeps none of a group (Undo brings it back). Each group saves on its own, so
           you can move on while earlier ones are still saving. Photos set aside aren't deleted: NAS photos go to
           quarantine, Google copies are simply not copied in. A Live Photo&apos;s video always goes with its photo. Photos in
-          SynologyDrive/Loop and pimslo are always kept: they&apos;re ticked and can&apos;t be unticked.
+          SynologyDrive/Loop and pimslo are always kept: they&apos;re ticked and can&apos;t be unticked. A burst
+          (frames from the same second) is one group: the best copy of each frame is ticked, so untick the frames
+          you don&apos;t want.
         </p>
         <p>
           <b>Shortcut:</b> <kbd>Ctrl</kbd>+<kbd>Enter</kbd> (<kbd>⌘</kbd>+<kbd>Enter</kbd> on a Mac) saves the group

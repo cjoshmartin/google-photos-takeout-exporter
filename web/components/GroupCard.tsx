@@ -25,7 +25,7 @@ const TYPE_LABEL: Record<Group["type"], string> = {
   exact: "identical files",
   same_pixels: "same picture, different metadata",
   same_name: "same photo, other copies",
-  timelapse_copy: "time-lapse frame and its iPhone copy",
+  timelapse_copy: "camera frame and its iPhone copy",
   snapchat: "Snapchat photo and its copies",
   original_name: "original and renamed versions",
   same_exposure: "one exposure in several sizes",

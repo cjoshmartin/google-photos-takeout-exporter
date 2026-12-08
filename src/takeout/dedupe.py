@@ -13,8 +13,8 @@ Match types (PLAN.md §2, §19):
                counter like "(1)", " (2)" or "_1" and the extension are removed, at least one file has the
                plain name, and all were taken in the same second (e.g. DSC_0398.JPG, DSC_0398(1).JPG and
                DSC_0398.NEF). Automatic: the best-quality copy is kept.
-  timelapse_copy  a look-alike group of time-lapse frames where each frame is there twice: the camera's own
-               file and a copy saved again through an iPhone (renamed IMG_1234, same pixels, same second, often
+  timelapse_copy  a look-alike group of a camera's frames (a time-lapse, burst or sequence) where each frame is
+               there twice: the camera's own file and a copy saved again through an iPhone (renamed IMG_1234, same pixels, same second, often
                twice the size). Automatic: the camera's files are kept, so the time-lapse is there once, complete.
   snapchat     a look-alike group with a "Snapchat-..." file and other copies (Snapchat's own saves are named
                like 1411338168473.jpg): automatic, the highest quality is kept; on a tie the Snapchat- file.
@@ -28,7 +28,9 @@ Match types (PLAN.md §2, §19):
                Automatic: the highest quality is kept.
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses), nor are
-               GoPro shots of one numbered run taken in different seconds (gopro_sequence).
+               GoPro shots of one numbered run taken in different seconds (gopro_sequence). Waiting groups of
+               one camera and second that look alike (64-bit ≤ 6) are one burst to review, the best copy of each
+               frame suggested.
 
 Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
 saver returns "RAW" files that are really JPEGs) > more pixels > lossless (PNG, TIFF) > HEIC/AVIF > JPEG >
@@ -402,14 +404,16 @@ def resaved_on_iphone(f: dict) -> bool:
 
 
 def timelapse_copies(ks: list, F: dict, tl: dict) -> set | None:
-    """The iPhone copies to set aside when a look-alike group is only time-lapse frames and every copy has the
-    camera's own file of the same frame in the group (same second, same size, same picture); else None."""
-    if not all(k in tl for k in ks):
-        return None
+    """The iPhone copies to set aside when a look-alike group is a camera's frames (a time-lapse, a burst, a
+    sequence) and iPhone re-saves of them, every copy with the camera's own file of the same frame in the group
+    (same second, same size, same picture); else None. The camera's frames are all kept."""
     copies = [k for k in ks if resaved_on_iphone(F[k])]
     originals = [k for k in ks if k not in copies]
     if not copies or not originals:
         return None
+    makes = {str(F[k]["probe"].get("EXIF:Make") or "").lower() for k in ks}
+    if len(makes) != 1:
+        return None                                    # the copies and the frames come from one camera
     for k in copies:
         t = _seconds(k, F[k])
         if t is None or not any(
@@ -773,6 +777,29 @@ def run() -> dict:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
     pending = same = kept_only = tl_copies = snaps = originals = exposures = 0
+    waiting: list = []
+
+    def insert_lookalike(gid: int, subs: list, chosen) -> None:
+        """A look-alike group to review (chosen None) or as you decided it. subs: parts sorted best first (one
+        frame and its copies each); the best of each part is suggested."""
+        ks = [k for sub in subs for k in sub]
+        best = {k: sub[0] for sub in subs for k in sub}
+        key = ",".join(sorted(f"{s_}:{r_}" for s_, r_ in ks))
+        c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
+        for sub in subs:
+            for k in sub:
+                b = best[k]
+                fixed = always_kept(k, F[k])
+                suggest = k == b or also_kept(k, sub, F, b)
+                keep = int(suggest) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen or fixed)
+                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
+                          (gid, k[0], k[1], keep, None if k == b else why(k, F[k], b, F[b]), int(suggest)))
+                if fixed:
+                    continue                           # kept whatever you choose: no decision needed for it
+                if chosen is None:
+                    action[k] = ("review", gid)
+                elif not keep:
+                    action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
     log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs and %d GoPro sequence pairs left out)",
              len(pairs), sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped), len(gp_skipped))
     for ks in lgroups.values():
@@ -850,21 +877,38 @@ def run() -> dict:
                 if not keep:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
-        c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
+        if chosen is None:
+            waiting.append(ks)                         # shown together with the rest of its burst, below
+            continue
+        insert_lookalike(gid, [ks], chosen)
+
+    # A burst: frames taken in one second that look alike are one group to review, not one group per frame
+    # (each frame with its copies, which grouping by shot put apart). The best copy of each frame is suggested.
+    wuf, owner, by_sec = UF(), {}, defaultdict(list)
+    for i, ks in enumerate(waiting):
+        wuf.find(i)
         for k in ks:
-            fixed = always_kept(k, F[k])
-            suggest = k == ks[0] or also_kept(k, ks, F, ks[0])
-            keep = int(suggest) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen or fixed)
-            c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
-                      (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]),
-                       int(suggest)))
-            if fixed:
-                continue                               # kept whatever you choose: no decision needed for it
-            if chosen is None:
-                action[k] = ("review", gid)
-            elif not keep:
-                action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
+            owner[k] = i
+            p = F[k]["probe"]
+            dto, model = p.get("EXIF:DateTimeOriginal"), p.get("EXIF:Model")
+            if model and isinstance(dto, str) and _DTO.match(dto) and not dto.startswith("0000"):
+                by_sec[(str(model), dto[:19])].append(k)
+    for ks in by_sec.values():
+        for x, a in enumerate(ks):
+            for b in ks[x + 1:]:
+                if owner[a] != owner[b] and _hamming(F[a]["h64"], F[b]["h64"]) <= 6:
+                    wuf.union(owner[a], owner[b])
+    clusters = defaultdict(list)
+    for i in range(len(waiting)):
+        clusters[wuf.find(i)].append(waiting[i])
+    bursts = 0
+    for subs in clusters.values():
+        gid += 1
+        key = ",".join(sorted(f"{s_}:{r_}" for sub in subs for s_, r_ in sub))
+        chosen = choices.get(key)                      # a burst you've already decided
+        insert_lookalike(gid, subs, chosen)
         pending += chosen is None
+        bursts += len(subs) > 1
 
     # 6. everything else: Takeout files are placed, NAS files stay
     rows = []
@@ -884,6 +928,7 @@ def run() -> dict:
     out["snapchat_auto"] = snaps
     out["original_name_auto"] = originals
     out["same_exposure_auto"] = exposures
+    out["bursts_shown_together"] = bursts
     out["timelapse_sequences"] = len(tl_seqs)
     out["timelapse_frames"] = len(tl)
     out["gopro_sequence_pairs_left_out"] = len(gp_skipped)
