@@ -9,7 +9,7 @@ API (JSON; every route except /api/login and /api/session needs a signed-in sess
   GET  /api/review?show=pending|decided&after=<group id>
   POST /api/decide  {op, key, keep[]} | {op: "page", groups: [{key, keep[]}]}   op: keep | all | none | undo | page
                     (none = Delete all: no photo of the group is kept)
-  GET  /api/auto?type=exact|same_pixels|same_name|timelapse_copy|live_motion|lookalike&page=N
+  GET  /api/auto?type=exact|same_pixels|same_name|timelapse_copy|snapchat|live_motion|lookalike&page=N
   GET  /thumb/<src:ref>, /full/<src:ref> images (thumbnails: 360 px WebP, made ahead of time by a background
                                          worker in review order; cached by the browser for 30 days)
 Everything else is a file of the web app. Its pages hold no data; they redirect to /login when signed out.
@@ -62,7 +62,7 @@ ORDER = ["plan", "extract", "probe", "fixext", "phash", "dedupe", "metadata"]
 STAGE_NAMES = {"plan": "planning", "extract": "unzipping", "probe": "reading metadata",
                "fixext": "fixing file extensions", "phash": "fingerprinting images",
                "dedupe": "finding duplicates", "metadata": "writing metadata"}
-GROUP_TYPES = ["exact", "same_pixels", "same_name", "timelapse_copy", "live_motion", "lookalike"]
+GROUP_TYPES = ["exact", "same_pixels", "same_name", "timelapse_copy", "snapchat", "live_motion", "lookalike"]
 
 
 def web_root() -> Path | None:

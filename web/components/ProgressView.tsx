@@ -209,6 +209,12 @@ export function ProgressView() {
                     </td>
                   </tr>
                   <tr>
+                    <th scope="row">Automatic: Snapchat photos with copies (Snapchat- file kept)</th>
+                    <td className="n">
+                      <Link href="/auto?type=snapchat">{num(data.dupes.groups.snapchat ?? 0)} groups</Link>
+                    </td>
+                  </tr>
+                  <tr>
                     <th scope="row">Automatic: Live Photo videos already on your NAS</th>
                     <td className="n">
                       <Link href="/auto?type=live_motion">{num(data.dupes.groups.live_motion)} groups</Link>

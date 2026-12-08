@@ -16,6 +16,8 @@ Match types (PLAN.md §2, §19):
   timelapse_copy  a look-alike group of time-lapse frames where each frame is there twice: the camera's own
                file and a copy saved again through an iPhone (renamed IMG_1234, same pixels, same second, often
                twice the size). Automatic: the camera's files are kept, so the time-lapse is there once, complete.
+  snapchat     a look-alike group with a "Snapchat-..." file and other copies (Snapchat's own saves are named
+               like 1411338168473.jpg): automatic, the Snapchat files are kept (your rule).
   lookalike    64-bit pHash distance ≤ 2 and 256-bit ≤ 6 (test 0.7): you decide (burst shots look alike).
                Frames of a time-lapse are never look-alikes of each other (see find_timelapses).
 
@@ -259,6 +261,10 @@ def _seconds(k: tuple, f: dict) -> float | None:
     if k[0] == "item" and f.get("mtime"):
         return float(f["mtime"])
     return None
+
+
+def is_snapchat(f: dict) -> bool:
+    return f["name"].rsplit("/", 1)[-1].lower().startswith("snapchat-")
 
 
 _IPHONE_NAME = re.compile(r"^img_\d{4}$")
@@ -607,7 +613,7 @@ def run() -> dict:
     for k in luf.p:
         lgroups[luf.find(k)].append(k)
     choices = {r["key"]: json.loads(r["keep"]) for r in c.execute("SELECT key, keep FROM review_choice")}
-    pending = same = kept_only = tl_copies = 0
+    pending = same = kept_only = tl_copies = snaps = 0
     log.info("%d look-alike pairs in %d groups (%d time-lapse frame pairs left out)", len(pairs),
              sum(len(v) > 1 for v in lgroups.values()), len(tl_skipped))
     for ks in lgroups.values():
@@ -642,6 +648,18 @@ def run() -> dict:
                 if not keep:
                     action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
             continue
+        snap = {k for k in ks if is_snapchat(F[k])} if chosen is None else set()
+        if snap and len(snap) < len(ks):               # keep the "Snapchat-" versions, set the other copies aside
+            snaps += 1
+            c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "snapchat", "auto", key))
+            for k in ks:
+                keep = int(k in snap or always_kept(k, F[k]))
+                c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
+                          (gid, k[0], k[1], keep, None if keep else "a copy of a Snapchat photo; the Snapchat- file is kept",
+                           keep))
+                if not keep:
+                    action[k] = ("drop" if k[0] == "item" else "quarantine", gid)
+            continue
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
             fixed = always_kept(k, F[k])
@@ -672,10 +690,11 @@ def run() -> dict:
     out["lookalike_pending"] = pending
     out["same_name_auto"] = same
     out["timelapse_copy_auto"] = tl_copies
+    out["snapchat_auto"] = snaps
     out["timelapse_sequences"] = len(tl_seqs)
     out["timelapse_frames"] = len(tl)
-    log.info("look-alikes: %d groups are one photo in several copies and %d a time-lapse frame with its iPhone "
-             "copy (decided automatically), %d wait for you", same, tl_copies, pending)
+    log.info("look-alikes: %d groups are one photo in several copies, %d a time-lapse frame with its iPhone copy and "
+             "%d a Snapchat photo with copies (decided automatically), %d wait for you", same, tl_copies, snaps, pending)
     out["degenerate_buckets_skipped"] = big
     out["keep_folders"] = {"folders": KEEP_FOLDERS, "files": len(kept_nas_ids(c)), "lookalike_groups_skipped": kept_only,
                            "forced_after_live": forced}

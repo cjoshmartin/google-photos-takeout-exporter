@@ -33,6 +33,13 @@ const TYPES: { id: GroupType; label: string; about: string }[] = [
       "sharper). The camera's frames are kept, so each time-lapse is there once and complete.",
   },
   {
+    id: "snapchat",
+    label: "Snapchat versions",
+    about:
+      "Look-alikes with a file named Snapchat-… and other copies (Snapchat saves photos with numbered names like " +
+      "1411338168473.jpg). The Snapchat- files are kept, as you asked; groups you decided yourself are left as they are.",
+  },
+  {
     id: "live_motion",
     label: "Live Photo videos",
     about: "The video half of a Live Photo whose photo is already on your NAS, with its video.",
