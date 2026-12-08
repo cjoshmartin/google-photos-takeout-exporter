@@ -42,7 +42,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .dedupe import kept_folder, kept_nas_ids
+from .dedupe import kept_folder, kept_nas_ids, relocations
 
 WORK = Path(os.environ.get("WORK", "/work"))
 DB = WORK / "state" / "import.db"
@@ -235,12 +235,15 @@ def group_json(c, g) -> dict:
     sugg = "suggested" if "suggested" in cols else "keeper"
     ms = c.execute(f"SELECT src, ref, keeper, why, {sugg} AS suggested FROM dup_member WHERE group_id=? "
                    "ORDER BY suggested DESC, src, ref", (g["id"],)).fetchall()
+    goes = {(r["src"], r["ref"]): r for r in relocations(c, g["id"])} if _exists(c, "decision") else {}
     members = []
     for m in ms:
         info = _member_info(c, m["src"], m["ref"])
         info.pop("path")
+        rl = goes.get((m["src"], m["ref"]))
         members.append({"key": f"{m['src']}:{m['ref']}", **info, "why": m["why"], "keeper": bool(m["keeper"]),
-                        "suggested": bool(m["suggested"])})
+                        "suggested": bool(m["suggested"]),
+                        "goesInto": rl["folder"].replace("/volume1/photo/", "") if rl else None})
     return {"id": g["id"], "key": g["note"], "type": g["type"], "status": g["status"], "members": members}
 
 

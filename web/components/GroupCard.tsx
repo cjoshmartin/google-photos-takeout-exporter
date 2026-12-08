@@ -71,6 +71,7 @@ function MemberTile({
       {m.live && <span className="tag live">+ Live Photo video goes with it</span>}
       {m.suggested && <span className="tag kept">suggested keeper</span>}
       {locked && <span className="tag kept">always kept: in {m.alwaysKept}</span>}
+      {m.goesInto && m.keeper && <span className="tag kept">goes into your folder {m.goesInto}</span>}
       {m.why && !locked && <div className="small">Not suggested: {m.why}</div>}
       <div className="choice">
       {view === "choose" ? (

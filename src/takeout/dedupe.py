@@ -31,8 +31,11 @@ Match types (PLAN.md §2, §19):
 
 Keeper order (best quality first; see quality_key): a real RAW file (by its contents: Google's Storage
 saver returns "RAW" files that are really JPEGs) > more pixels > lossless (PNG, TIFF) > HEIC/AVIF > JPEG >
-other > for lossy formats the larger file (less compressed) > a copy already on the NAS > the plain name
-over a numbered copy > more metadata > older.
+other > a file in one of your own NAS folders > for lossy formats the larger file (less compressed) > a copy
+already on the NAS > the plain name over a numbered copy > more metadata > older.
+Your folders (everything below the photo share's top level except "Google Photos", which placement makes):
+a photo there is only set aside for a better one (RAW, pixels, format), and that better one is then put into
+your folder in its place (see relocations). Copies as good as the keeper in other folders of yours stay.
 Actions: Takeout loser -> not placed. NAS loser -> quarantine (copied to takeout-work/quarantine, then
 removed from /photo at placement, after a snapshot). Look-alike members -> wait for review.
 Files in KEEP_FOLDERS of the photo share (default SynologyDrive/Loop) are always kept: a group may still set
@@ -75,6 +78,27 @@ def kept_folder(path: str) -> str | None:
     """The KEEP_FOLDERS entry this NAS path is in, or None. Case-sensitive, like the file system."""
     rel = path[len(PHOTO_ROOT):] if path.startswith(PHOTO_ROOT) else path
     return next((d for d in KEEP_FOLDERS if rel.startswith(d + "/")), None)
+
+
+OUR_FOLDERS = {"Google Photos"}                      # made by placement, not by you
+
+
+def user_folder(path: str) -> str | None:
+    """The folder of a NAS file in one of your own folders, else None (loose at the top level of the share,
+    in a folder this program makes, or in DSM's @eaDir/#recycle)."""
+    if not path.startswith(PHOTO_ROOT):
+        return None
+    rel = path[len(PHOTO_ROOT):]
+    if "/" not in rel:
+        return None
+    top = rel.split("/", 1)[0]
+    if top in OUR_FOLDERS or top.startswith(("@", "#", ".")):
+        return None
+    return os.path.dirname(path)
+
+
+def folder_of(k: tuple, f: dict) -> str | None:
+    return user_folder(f["path"]) if k[0] == "nas" else None
 
 
 def always_kept(k: tuple, f: dict) -> bool:
@@ -245,8 +269,17 @@ def quality_key(k: tuple, f: dict, compare_size: bool = True) -> tuple:
     ft = file_type(f)
     w, h = dims(f)
     lossy_size = -(f["size"] or 0) if compare_size and ft in LOSSY else 0
-    return (0 if ft in RAW_TYPES else 1, -(w * h), FORMAT_RANK.get(ft, 4), lossy_size,
+    return (0 if ft in RAW_TYPES else 1, -(w * h), FORMAT_RANK.get(ft, 4), 0 if folder_of(k, f) else 1, lossy_size,
             0 if k[0] == "nas" else 1, int(base_name(f)[1]), -meta_score(f), f["mtime"] or 0, f["name"])
+
+
+def also_kept(k: tuple, ks: list, F: dict, best: tuple) -> bool:
+    """Kept beside the group's best copy: in an always-kept folder, or in one of your folders other than the
+    best copy's and as good as it (RAW, pixels, format), so no folder of yours loses a photo to a copy elsewhere."""
+    if always_kept(k, F[k]):
+        return True
+    d = folder_of(k, F[k])
+    return bool(d) and d != folder_of(best, F[best]) and quality_key(k, F[k])[:3] == quality_key(best, F[best])[:3]
 
 
 def keeper_key(k: tuple, f: dict) -> tuple:
@@ -445,12 +478,14 @@ def why(k: tuple, f: dict, winner: tuple, fw: dict, compare_size: bool = True) -
     elif a[2] != b[2]:
         reason = f"keeps less image data ({file_type(f)} vs {file_type(fw)})"
     elif a[3] != b[3]:
-        reason = f"more compressed ({f['size'] / 1e6:.1f} MB vs {fw['size'] / 1e6:.1f} MB)"
+        reason = f"the copy in your folder {os.path.relpath(folder_of(winner, fw), PHOTO_ROOT)} is kept"
     elif a[4] != b[4]:
-        reason = "a copy already on the NAS is kept"
+        reason = f"more compressed ({f['size'] / 1e6:.1f} MB vs {fw['size'] / 1e6:.1f} MB)"
     elif a[5] != b[5]:
-        reason = "numbered copy; the one with the plain name is kept"
+        reason = "a copy already on the NAS is kept"
     elif a[6] != b[6]:
+        reason = "numbered copy; the one with the plain name is kept"
+    elif a[7] != b[7]:
         reason = "less metadata"
     else:
         reason = "older copy kept"
@@ -591,7 +626,7 @@ def run() -> dict:
         win = ks[0]
         c.execute("INSERT INTO dup_group VALUES (?,?,?,NULL)", (gid, gtype[r], "auto"))
         for k in ks:
-            keep = int(k == win or always_kept(k, F[k]))
+            keep = int(k == win or also_kept(k, ks, F, win))
             c.execute("INSERT INTO dup_member (group_id, src, ref, keeper, why) VALUES (?,?,?,?,?)",
                       (gid, k[0], k[1], keep, None if k == win else why(k, F[k], win, F[win], compare_size=False)))
             if not keep:
@@ -676,7 +711,7 @@ def run() -> dict:
             same += 1
             c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "same_name", "auto", key))
             for k in ks:
-                keep = int(k == ks[0] or always_kept(k, F[k]))
+                keep = int(k == ks[0] or also_kept(k, ks, F, ks[0]))
                 c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
                           (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]), keep))
                 if not keep:
@@ -700,7 +735,7 @@ def run() -> dict:
             best = min(ks, key=lambda k: (*quality_key(k, F[k])[:2], k not in snap, keeper_key(k, F[k])))
             c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "snapchat", "auto", key))
             for k in ks:
-                keep = int(k == best or always_kept(k, F[k]))
+                keep = int(k == best or also_kept(k, ks, F, best))
                 tie = quality_key(k, F[k])[:2] == quality_key(best, F[best])[:2]
                 c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)", (gid, k[0], k[1], keep, None if k == best else (
                     "a copy of a Snapchat photo; the Snapchat- file is kept" if tie and best in snap and k not in snap
@@ -717,7 +752,7 @@ def run() -> dict:
                 best = min(ks, key=by_quality)
                 c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "original_name", "auto", key))
                 for k in ks:
-                    keep = int(k == best or always_kept(k, F[k]))
+                    keep = int(k == best or also_kept(k, ks, F, best))
                     tie = quality_key(k, F[k])[:2] == quality_key(best, F[best])[:2]
                     c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)", (gid, k[0], k[1], keep, None if k == best else (
                         "a renamed version; the file with the original name is kept" if tie and renamed(F[k])
@@ -731,7 +766,7 @@ def run() -> dict:
             ks.sort(key=by_quality)
             c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "same_exposure", "auto", key))
             for k in ks:
-                keep = int(k == ks[0] or always_kept(k, F[k]))
+                keep = int(k == ks[0] or also_kept(k, ks, F, ks[0]))
                 c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
                           (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]), keep))
                 if not keep:
@@ -740,10 +775,11 @@ def run() -> dict:
         c.execute("INSERT INTO dup_group VALUES (?,?,?,?)", (gid, "lookalike", "pending" if chosen is None else "decided", key))
         for k in ks:
             fixed = always_kept(k, F[k])
-            keep = int(k == ks[0] or fixed) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen or fixed)
+            suggest = k == ks[0] or also_kept(k, ks, F, ks[0])
+            keep = int(suggest) if chosen is None else int(f"{k[0]}:{k[1]}" in chosen or fixed)
             c.execute("INSERT INTO dup_member VALUES (?,?,?,?,?,?)",
                       (gid, k[0], k[1], keep, None if k == ks[0] else why(k, F[k], ks[0], F[ks[0]]),
-                       int(k == ks[0] or fixed)))
+                       int(suggest)))
             if fixed:
                 continue                               # kept whatever you choose: no decision needed for it
             if chosen is None:
@@ -779,6 +815,43 @@ def run() -> dict:
     out["keep_folders"] = {"folders": KEEP_FOLDERS, "files": len(kept_nas_ids(c)), "lookalike_groups_skipped": kept_only,
                            "forced_after_live": forced}
     out.update({f"live_video:{k}": v for k, v in live.items()})
+    return out
+
+
+# --- Your folders: a better copy takes the place of the photo of yours it beat ------------------------------
+
+def relocations(c, only_group: int | None = None) -> list[dict]:
+    """For each duplicate group where a file in one of your folders is set aside (quarantine) and nothing kept is
+    in that folder: the kept file with the most pixels goes into that folder, under the set-aside file's name
+    with its own extension. One per group (the folder of the largest set-aside file). Only files that will be
+    placed (Takeout) or are kept (NAS) move. Returns [{group, src, ref, ext, replaces, replaced_path, folder, stem}]."""
+    where = "" if only_group is None else f" WHERE m.group_id={int(only_group)}"
+    rows = c.execute(f"""SELECT m.group_id, m.src, m.ref, m.keeper, p.w, p.h, n.path, n.ext AS next, e.ext AS iext,
+                                d.action FROM dup_member m
+                         LEFT JOIN phash p ON p.src=m.src AND p.ref=m.ref
+                         LEFT JOIN nasfile n ON m.src='nas' AND n.id=m.ref
+                         LEFT JOIN extracted e ON m.src='item' AND e.item_id=m.ref
+                         LEFT JOIN decision d ON d.src=m.src AND d.ref=m.ref{where}""").fetchall()
+    groups = defaultdict(list)
+    for r in rows:
+        groups[r["group_id"]].append(r)
+    px = lambda r: (r["w"] or 0) * (r["h"] or 0)
+    out = []
+    for g, ms in groups.items():
+        lost = [r for r in ms if r["src"] == "nas" and not r["keeper"] and r["action"] == "quarantine"
+                and user_folder(r["path"])]
+        kept = [r for r in ms if r["keeper"] and r["action"] in ("place", "keep")]
+        if not lost or not kept:
+            continue
+        target = max(lost, key=px)
+        folder = user_folder(target["path"])
+        if any(r["src"] == "nas" and user_folder(r["path"]) == folder for r in kept):
+            continue                                   # the folder still has the photo
+        win = max(kept, key=lambda r: (px(r), r["src"] == "item"))
+        name = os.path.basename(target["path"])
+        out.append({"group": g, "src": win["src"], "ref": win["ref"], "ext": win["iext"] or win["next"],
+                    "replaces": target["ref"], "replaced_path": target["path"], "folder": folder,
+                    "stem": name.rsplit(".", 1)[0] if "." in name else name})
     return out
 
 

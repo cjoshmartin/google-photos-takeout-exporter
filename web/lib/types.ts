@@ -61,7 +61,8 @@ export type Member = {
   date: string | null;
   live: boolean;
   video: boolean;
-  alwaysKept?: string | null; // a NAS folder whose files are never set aside (e.g. "SynologyDrive/Loop")
+  alwaysKept?: string | null;
+  goesInto?: string | null; // one of your NAS folders: this better copy replaces the one of yours set aside there // a NAS folder whose files are never set aside (e.g. "SynologyDrive/Loop")
   why: string | null;
   keeper: boolean;
   suggested: boolean;
