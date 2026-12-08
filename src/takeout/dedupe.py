@@ -38,7 +38,7 @@ a photo there is only set aside for a better one (RAW, pixels, format), and that
 your folder in its place (see relocations). Copies as good as the keeper in other folders of yours stay.
 Actions: Takeout loser -> not placed. NAS loser -> quarantine (copied to takeout-work/quarantine, then
 removed from /photo at placement, after a snapshot). Look-alike members -> wait for review.
-Files in KEEP_FOLDERS of the photo share (default SynologyDrive/Loop) are always kept: a group may still set
+Files in KEEP_FOLDERS of the photo share (default SynologyDrive/Loop and pimslo) are always kept: a group may still set
 the other copies aside, but never these (enforce_keep_folders is the last word, also after a review choice).
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ COUNTER = re.compile(r"\s?\(\d{1,3}\)$")            # "(1)", " (2)": a copy's co
 UNDERSCORE_N = re.compile(r"_\d{1,2}$")                # "_1": a counter only if the name without it is there too
 PHOTO_ROOT = "/volume1/photo/"
 # folders of the photo share whose files are never set aside, relative to PHOTO_ROOT, ":"-separated
-KEEP_FOLDERS = [d.strip("/") for d in os.environ.get("KEEP_FOLDERS", "SynologyDrive/Loop").split(":") if d.strip("/")]
+KEEP_FOLDERS = [d.strip("/") for d in os.environ.get("KEEP_FOLDERS", "SynologyDrive/Loop:pimslo").split(":") if d.strip("/")]
 
 
 def kept_folder(path: str) -> str | None:
