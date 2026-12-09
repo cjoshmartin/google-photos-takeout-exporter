@@ -102,6 +102,13 @@ def plan_destinations(c) -> list[dict]:
     groups: dict[str, list] = {}
     for r in rows:
         groups.setdefault(r["pair_key"] or f"single:{r['id']}", []).append(r)
+    # a "pair" is folder + name stem, so two different photos Google gave the same name land in one; their
+    # names would collide inside the pair (the second copy was skipped as "already there"): place them singly
+    for k in [k for k, ms in groups.items() if len(ms) > 1]:
+        names = [_target_name(m["fname"], m["ext"]).lower() for m in groups[k]]
+        if len(set(names)) < len(names) or sum(m["kind"] == "image" for m in groups[k]) > 1:
+            for m in groups.pop(k):
+                groups[f"single:{m['id']}"] = [m]
     reloc = {r["ref"]: r for r in relocations(c) if r["src"] == "item"}
     out, taken = [], set()
     for members in groups.values():
@@ -236,6 +243,8 @@ def run(dry_run: bool = False) -> dict:
                         _quarantine(c, mf, c.execute("SELECT id FROM nasfile WHERE path=?", (vp,)).fetchone()[0], vp)
                 if not t["dest"].exists():        # an existing one is identical (checked in planning)
                     _copy(t["src"], t["dest"])
+                elif _file_xxh(t["dest"]) != _file_xxh(Path(t["src"])):
+                    raise IOError(f"{t['dest']} exists with other contents; not placing {t['src']}")
                 c.execute("INSERT OR REPLACE INTO placed VALUES (?,?,?)", (t["id"], str(t["dest"]), time.time()))
                 mf.write(json.dumps({"op": "place", "item": t["id"], "dest": str(t["dest"])}) + "\n")
                 done_bytes += os.path.getsize(t["dest"])
