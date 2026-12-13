@@ -1,5 +1,8 @@
 # Plan: a general "Google Photos → your own storage" tool
 
+> **The phased work plan is now [`ROADMAP.md`](ROADMAP.md)**, which wins where the two disagree (it makes a
+> desktop app the primary product). This document remains the reference for the measured facts.
+
 Handoff spec for the agent who builds the general version. It is based on one complete real migration
 (Google Photos, ~105k unique items / 582 GB, 16 × 50 GB Takeout parts, onto a Synology DS1815+ with
 Synology Photos). Everything marked **Measured** or **Observed** happened in that run; anything marked

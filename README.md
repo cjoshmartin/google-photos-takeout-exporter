@@ -15,7 +15,9 @@ to sign in to Google and to approve anything that would change or remove existin
 > **Status: works for one real migration, not yet a polished product.** It moved ~105k photos and
 > videos (16 × 50 GB Takeout parts) onto a DS1815+ running DSM 7.1. It's built for a Synology NAS
 > with Docker and expects you to be comfortable with SSH. The plan for turning it into a tool anyone
-> can run is in [`docs/GENERALIZATION_PLAN.md`](docs/GENERALIZATION_PLAN.md); contributions welcome.
+> can run, in phases (a one-click desktop app, no NAS required, every preference a setting), is in
+> [`docs/ROADMAP.md`](docs/ROADMAP.md); the measured facts behind it are in
+> [`docs/GENERALIZATION_PLAN.md`](docs/GENERALIZATION_PLAN.md). Contributions welcome.
 
 ## What it does
 
@@ -165,7 +167,7 @@ the browser profile.
 | `deploy/` | docker-compose project, Chromium policy, example settings |
 | `docker/` | App image (exiftool pinned and checksum-verified) |
 | `tools/` | Deploy script, Phase 0 measurement scripts, early spikes |
-| `docs/` | The generalisation plan |
+| `docs/` | The roadmap (phased plan) and the generalisation plan (measured facts) |
 
 ## License
 
