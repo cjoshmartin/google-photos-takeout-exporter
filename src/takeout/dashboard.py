@@ -685,6 +685,120 @@ def _safe_next(n: str) -> str:
     return n if n.startswith("/") and not n.startswith("//") and not n.startswith("/login") else "/"
 
 
+# ----- people names: Google names -> Immich face groups (see immich_people.py) --------------------------
+PEOPLE = WORK / "state" / "people"
+_people_lock = threading.Lock()
+_people_running = threading.Event()
+
+
+def _read_json(p: Path, default):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(p: Path, obj) -> None:
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+
+
+def _applied_names(applied: dict) -> dict[str, dict]:
+    return {r["name"]: r for r in applied.get("results", [])}
+
+
+def people_view() -> dict:
+    prop = _read_json(PEOPLE / "proposals.json", None)
+    if prop is None:
+        return {"ready": False}
+    choices = _read_json(PEOPLE / "choices.json", {})
+    done = _applied_names(_read_json(PEOPLE / "applied.json", {}))
+    people = []
+    for p in prop["people"]:
+        c = choices.get(p["name"])
+        people.append({
+            "name": p["name"], "faces": p["faces"], "allConfident": p["all_confident"],
+            "groups": [{"id": g["person_id"], "share": g["share"], "strong": g["strong_votes"], "faces": g["faces"],
+                        "photos": g["photos_with_names"], "confident": g["confident"], "runnerUp": g["runner_up"]}
+                       for g in p["groups"]],
+            "apply": bool(c and c.get("apply")),
+            "include": c["include"] if c else [g["person_id"] for g in p["groups"] if g["confident"]],
+            "result": done.get(p["name"]),
+        })
+    s = prop["summary"]
+    return {"ready": True, "running": _people_running.is_set(), "people": people,
+            "summary": {"googleNames": s["google_names"], "matched": s["names_matched"], "groups": s["groups_proposed"],
+                        "confident": s["groups_confident"], "unmatched": s["names_unmatched"],
+                        "photosWithNames": s["immich_assets_with_names"]}}
+
+
+def people_choose(body: dict) -> tuple[int, dict]:
+    """body: {"choices": [{"name", "apply": bool, "include": [group ids]}]}; each saved on its own."""
+    prop = _read_json(PEOPLE / "proposals.json", None)
+    items = body.get("choices")
+    if prop is None or not isinstance(items, list) or not items:
+        return 400, {"error": "bad request"}
+    groups = {p["name"]: {g["person_id"] for g in p["groups"]} for p in prop["people"]}
+    with _people_lock:
+        if _people_running.is_set():
+            return 409, {"error": "Names are being applied to Immich right now. Try again when that's done."}
+        done = _applied_names(_read_json(PEOPLE / "applied.json", {}))
+        choices = _read_json(PEOPLE / "choices.json", {})
+        for c in items:
+            name, apply, include = c.get("name"), c.get("apply"), c.get("include")
+            if (name not in groups or not isinstance(apply, bool) or not isinstance(include, list)
+                    or not set(include) <= groups[name]):
+                return 400, {"error": "bad request"}
+            if name in done and not done[name].get("error"):
+                return 409, {"error": f"{name} was already applied in Immich."}
+            choices[name] = {"apply": apply, "include": include}
+        _write_json(PEOPLE / "choices.json", choices)
+    return 200, people_view()
+
+
+def people_apply() -> tuple[int, dict]:
+    from .immich_people import Immich, apply_people
+    with _people_lock:
+        if _people_running.is_set():
+            return 409, {"error": "Already applying."}
+        prop = _read_json(PEOPLE / "proposals.json", None)
+        if prop is None:
+            return 400, {"error": "No proposals yet."}
+        applied = _read_json(PEOPLE / "applied.json", {"results": []})
+        done = {n for n, r in _applied_names(applied).items() if not r.get("error")}
+        choices = {n: c for n, c in _read_json(PEOPLE / "choices.json", {}).items() if c.get("apply") and n not in done}
+        if not choices:
+            return 400, {"error": "No approved names are waiting."}
+        _people_running.set()
+
+    def run():
+        try:
+            im = Immich.from_file(WORK / "secrets" / "immich.json")
+            results = apply_people(im, prop, choices, log=lambda *_: None)
+            with _people_lock:
+                cur = _read_json(PEOPLE / "applied.json", {"results": []})
+                keep = [r for r in cur.get("results", []) if r["name"] not in {x["name"] for x in results}]
+                _write_json(PEOPLE / "applied.json", {"results": keep + [{**r, "at": time.time()} for r in results]})
+        finally:
+            _people_running.clear()
+
+    threading.Thread(target=run, daemon=True).start()
+    return 202, people_view()
+
+
+def face_thumb(pid: str) -> tuple[bytes, str] | None:
+    import re
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", pid):
+        return None
+    from .immich_people import Immich
+    try:
+        return Immich.from_file(WORK / "secrets" / "immich.json").call("GET", f"/people/{pid}/thumbnail", raw=True)
+    except Exception:  # noqa: BLE001  (merged away, Immich down, ...)
+        return None
+
+
 # ----- HTTP ---------------------------------------------------------------------------------------------
 PUBLIC_PAGES = {"/login", "/login.html", "/404", "/404.html"}
 mimetypes.add_type("text/javascript", ".js")
@@ -696,7 +810,7 @@ def _is_asset(p: str) -> bool:
     """The web app's own files: hold no data, so they're served signed in or not."""
     if p.startswith("/_next/") or p in PUBLIC_PAGES:
         return True
-    return not p.startswith(("/thumb/", "/preview/", "/full/", "/api/")) and "." in p.rsplit("/", 1)[-1]
+    return not p.startswith(("/thumb/", "/preview/", "/full/", "/face/", "/api/")) and "." in p.rsplit("/", 1)[-1]
 
 
 class H(BaseHTTPRequestHandler):
@@ -817,6 +931,8 @@ class H(BaseHTTPRequestHandler):
                     return self._json(review(q))
                 if p == "/api/auto":
                     return self._json(auto(q))
+                if p == "/api/people":
+                    return self._json(people_view())
                 return self._json({"error": "not found"}, 404)
             except sqlite3.Error as e:
                 return self._json({"error": f"The database is busy ({e}). Try again in a minute."}, 503)
@@ -832,6 +948,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(r[0], r[1], cache="private, max-age=86400") if r else self._send(b"", "text/plain", 404)
             except (OSError, ValueError, TypeError, sqlite3.Error):
                 return self._send(b"", "text/plain", 404)
+        if p.startswith("/face/"):
+            if not authed:
+                return self._send(b"sign in first", "text/plain", 401)
+            r = face_thumb(p[6:])
+            return self._send(r[0], r[1], cache="private, max-age=3600") if r else self._send(b"", "text/plain", 404)
         if p in ("/decide", "/logout"):                    # old form targets
             return self._redirect("/review" if p == "/decide" else "/")
         if not authed:
@@ -859,6 +980,12 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": "signed out"}, 401)
         if p == "/api/decide":
             code, out = decide(body)
+            return self._json(out, code)
+        if p == "/api/people/choose":
+            code, out = people_choose(body)
+            return self._json(out, code)
+        if p == "/api/people/apply":
+            code, out = people_apply()
             return self._json(out, code)
         return self._json({"error": "not found"}, 404)
 

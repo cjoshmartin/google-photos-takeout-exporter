@@ -9,6 +9,7 @@ const NAV = [
   { href: "/", label: "Progress" },
   { href: "/review", label: "Review look-alikes" },
   { href: "/auto", label: "Automatic duplicates" },
+  { href: "/people", label: "Name people" },
 ] as const;
 
 export function Header() {

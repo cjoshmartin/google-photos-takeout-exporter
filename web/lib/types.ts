@@ -106,3 +106,51 @@ export type AutoResponse = {
   page: number;
   hasMore: boolean;
 };
+
+// ----- /api/people: Google names -> Immich face groups -----
+export type FaceGroup = {
+  id: string; // Immich person id
+  share: number; // fraction of this group's named photos that carry the proposed name
+  strong: number; // single-face, single-name photos that agree
+  faces: number;
+  photos: number; // photos of this group that have any Google names
+  confident: boolean;
+  runnerUp: { name: string; share: number } | null;
+};
+
+export type PersonResult = {
+  name: string;
+  target: string;
+  merged: string[];
+  renamed_from: string | null;
+  error: string | null;
+  at?: number;
+};
+
+export type PersonProposal = {
+  name: string;
+  faces: number;
+  allConfident: boolean;
+  groups: FaceGroup[];
+  apply: boolean;
+  include: string[];
+  result: PersonResult | null;
+};
+
+export type PeopleResponse =
+  | { ready: false }
+  | {
+      ready: true;
+      running: boolean;
+      people: PersonProposal[];
+      summary: {
+        googleNames: number;
+        matched: number;
+        groups: number;
+        confident: number;
+        unmatched: string[];
+        photosWithNames: number;
+      };
+    };
+
+export type PeopleChoice = { name: string; apply: boolean; include: string[] };
