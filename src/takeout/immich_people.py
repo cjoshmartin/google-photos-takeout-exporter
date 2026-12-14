@@ -255,8 +255,10 @@ def apply_people(im: Immich, proposals: dict, choices: dict, log=print) -> list[
             im.call("PUT", f"/people/{include[0]}", {"name": p["name"]})
             if include[1:]:
                 out = im.call("POST", f"/people/{include[0]}/merge", {"ids": include[1:]})
-                r["merged"] = [o["id"] for o in out or [] if o.get("success")]
-                failed = [o for o in out or [] if not o.get("success")]
+                # Immich's reply can list the target itself too; count only the groups folded into it
+                out = [o for o in out or [] if o.get("id") != include[0]]
+                r["merged"] = [o["id"] for o in out if o.get("success")]
+                failed = [o for o in out if not o.get("success")]
                 if failed:
                     r["error"] = f"{len(failed)} group(s) could not be merged ({failed[0].get('error')})"
         except Exception as e:  # noqa: BLE001  (report per name and carry on)
