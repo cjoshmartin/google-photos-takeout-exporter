@@ -175,3 +175,20 @@ dialog.lightbox::backdrop { background: rgb(0 0 0 / 0.8); }
 .lb-keep input { width: 22px; height: 22px; accent-color: var(--keep); }
 .lb-actions a { display: inline-flex; align-items: center; min-height: 40px; }
 @media (prefers-reduced-motion: reduce) { .lb-img img { transition: none; } }
+
+/* name people */
+.person.approved { border-left: 6px solid var(--keep); }
+.person-status { margin: 0 0 10px; font-weight: 600; }
+.person.approved .person-status { color: var(--keep); }
+.table-scroll { overflow-x: auto; margin: 0 0 12px; }
+.people-table th[scope="row"] { white-space: nowrap; }
+.people-table thead th { font-size: 13px; color: var(--muted); }
+.people-table tr.on { background: color-mix(in srgb, var(--keep) 10%, transparent); }
+.people-table .face { border-radius: 8px; display: block; }
+.sure-hi { color: var(--keep); }
+.sure-lo { color: var(--warn); }
+.pick, .approve { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; min-height: 44px; padding: 4px 12px 4px 8px; border: 2px solid var(--line); border-radius: 8px; background: var(--card); }
+.pick input, .approve input { width: 24px; height: 24px; margin: 0; flex: none; accent-color: var(--keep); }
+.pick:has(input:checked), .approve:has(input:checked) { border-color: var(--keep); font-weight: 650; }
+.pick:hover, .approve:hover { border-color: var(--accent); }
+.approve { display: flex; font-weight: 600; }
